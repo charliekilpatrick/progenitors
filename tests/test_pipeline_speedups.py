@@ -32,11 +32,16 @@ def test_update_classification_defers_intermediate_uploads(monkeypatch):
     monkeypatch.setitem(pipeline.sheetproc.params, "cols", [])
 
     calls = []
+    saves = []
 
     def _upload(_sid, all_tables, mask=False):
         calls.append((set(all_tables.keys()), mask))
 
+    def _save(_data, _directory, make_backup=False):
+        saves.append(make_backup)
+
     monkeypatch.setattr(pipeline.sheetproc, "upload_progenitor_data", _upload)
+    monkeypatch.setattr(pipeline.sheetproc, "save_metadata_to_file", _save)
 
     pipeline.main(
         redo=False,
@@ -48,7 +53,7 @@ def test_update_classification_defers_intermediate_uploads(monkeypatch):
         metadata=[],
     )
 
-    assert len(calls) == 1
-    keys, mask = calls[0]
-    assert keys == set(data.keys())
-    assert mask is True
+    # Warm classification with no fetches and unchanged membership skips upload
+    # and the metadata rewrite.
+    assert calls == []
+    assert saves == []

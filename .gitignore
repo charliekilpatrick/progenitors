@@ -2,9 +2,10 @@
 .coverage
 dist/
 
-# Google OAuth client secrets and user token (repo root); never commit
+# Google credentials; never commit
 credentials.json
 token.pickle
+*service-account*.json
 progenitors/simulation/
 *.egg-info/
 *.egg/
@@ -12,6 +13,7 @@ metadata/*
 # Local pipeline cache (per-sheet Astropy Table .meta); see progenitors/metadata/README.md
 progenitors/metadata/*.pkl
 progenitors/metadata/*.pkl.zst
+progenitors/metadata/alerted.json
 progenitors/metadata/backup/
 sed/data/bpass/z*
 sed/data/mist/

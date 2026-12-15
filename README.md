@@ -47,8 +47,8 @@ Credentials and API keys use **environment variables** only. See `progenitors.en
 
 | Purpose      | Variables                                                         |
 | ------------ | ----------------------------------------------------------------- |
-| Google Sheet | `PROGENITORS_SHEET`                                               |
-| OAuth        | `credentials.json` at repo root or `PROGENITORS_CREDENTIALS_PATH` |
+| Google Sheet | `PROGENITORS_SHEET` (link-shared; downloads use the public CSV export and need no token) |
+| Sheet uploads | `PROGENITORS_SERVICE_ACCOUNT_JSON` — service-account JSON key. Share the sheet with that account as Editor. |
 | YSE-PZ       | `YSE_USER`, `YSE_PASSWORD`                                        |
 | TNS          | `TNS_API_KEY`, `TNS_BOT_NAME`, `TNS_BOT_ID`                       |
 | ADS          | `ADS_AUTHCODE`                                                    |
@@ -93,7 +93,7 @@ python -m progenitors
 progenitors
 ```
 
-**Pipeline:** Set env vars and `credentials.json`, then:
+**Pipeline:** Set env vars (sheet id, and a service-account key for uploads), then:
 
 ```bash
 progenitors

@@ -13,8 +13,10 @@ import os
 import re
 import copy
 import sys
+import tempfile
 import time
 import zipfile
+from urllib.parse import quote
 from collections import OrderedDict
 from astropy.coordinates import SkyCoord
 from astropy.table import Table, Column, unique, vstack
@@ -40,7 +42,7 @@ logger = logging.getLogger(__name__)
 Ned.TIMEOUT=30
 Vizier.ROW_LIMIT = -1
 
-# Repo root (parent of progenitors package) for metadata, token, etc.
+# Repo root (parent of progenitors package) for metadata and data files.
 basedir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 from .settings.util import (
     DM_HIERARCHY,
@@ -49,6 +51,14 @@ from .settings.util import (
     EMAIL_SMTP_PORT,
     EMAIL_SUBJECT,
     EMAIL_MSG_TEMPLATE,
+    LOCAL_GROUP_HOSTS,
+    GLADE_MAX_SEP_KPC,
+    GLADE_ASSOC_RADIUS_KPC,
+    GLADE_MAX_SEP_DEG,
+    HOST_REDSHIFT_VETO_MIN_DZ,
+    HOST_REDSHIFT_VETO_FRAC,
+    TNS_INGEST_MAX_REDSHIFT,
+    TNS_INGEST_REQUIRE_SUPERNOVA_TYPE,
 )
 from .formatting_utils import is_number, parse_coord, round_to_decimal_places
 from .sfd_dust import import_dustmap, get_sfd
@@ -58,7 +68,6 @@ round_to_n = round_to_decimal_places
 params = {
     "SHEET": os.environ.get("PROGENITORS_SHEET", ""),
     "SHEET_TEST": os.environ.get("PROGENITORS_SHEET_TEST", ""),
-    "token": os.path.join(basedir, "token.pickle"),
     "target": basedir,
     "tns": {
         "api_key": os.environ.get("TNS_API_KEY", ""),
@@ -108,16 +117,16 @@ def sendEmail(from_addr, to_addr, subj, message, login, password, smtpserver):
     payload = MIMEText(message, 'html')
     msg.attach(payload)
 
-    with smtplib.SMTP(smtpserver) as server:
-        try:
+    try:
+        with smtplib.SMTP(smtpserver) as server:
             server.starttls()
             server.login(login, password)
-            resp = server.sendmail(from_addr, [to_addr], msg.as_string())
-            logger.info("email: sent ok to %s", to_addr)
-        except Exception as e:
-            logger.error("email: failed to %s: %s", to_addr, e)
-
-    return(1)
+            server.sendmail(from_addr, [to_addr], msg.as_string())
+        logger.info("email: sent ok to %s", to_addr)
+        return True
+    except Exception as e:
+        logger.error("email: failed to %s: %s", to_addr, e)
+        return False
 
 def check_dict(dic, keys):
 
@@ -180,7 +189,11 @@ def get_tns_data(row, table=None):
 
     logger.debug("tns request: %s obj=%s", url, row['Name'])
 
-    r = requests.post(url, headers=headers, data=search_data)
+    try:
+        r = requests.post(url, headers=headers, data=search_data, timeout=60)
+    except requests.RequestException as exc:
+        logger.warning("tns request failed for %s: %s", row['Name'], exc)
+        return({'error': 'timeout data'})
 
     if r.status_code==200:
         out = json.loads(r.content)
@@ -199,12 +212,14 @@ def get_tns_data(row, table=None):
         out['url']=objpage.format(row['Name'])
 
         return(out)
-    else:
-        try:
-            body = json.loads(r.content.decode('utf8') if isinstance(r.content, bytes) else r.content)
-        except (json.JSONDecodeError, ValueError, TypeError):
-            body = r.text[:500] if r.text else ''
-        logger.warning("tns http %s for %s: %s", r.status_code, row['Name'], body)
+
+    try:
+        body = json.loads(r.content.decode('utf8') if isinstance(r.content, bytes) else r.content)
+    except (json.JSONDecodeError, ValueError, TypeError):
+        body = r.text[:500] if r.text else ''
+    logger.warning("tns http %s for %s: %s", r.status_code, row['Name'], body)
+    # Only back off when TNS asks us to. A 404 or 500 used to sleep 60s per object.
+    if r.status_code == 429:
         time.sleep(60)
 
     return({'error': 'timeout data'})
@@ -300,17 +315,58 @@ def parse_tns_public_objects_zip_bytes(zip_bytes: bytes) -> Table:
     return Table.from_pandas(df)
 
 
+_TNS_PUBLIC_CACHE_NAME = "tns_public_objects.pkl.zst"
+_TNS_PUBLIC_CACHE_MAX_AGE_SEC = 8 * 3600
+
+
 def fetch_tns_public_objects_table(
     filename="tns_public_objects.csv.zip",
     *,
     base_url=TNS_PUBLIC_OBJECTS_BASE_URL,
     timeout=900,
+    cache_dir=None,
 ) -> Table:
-    """Download a staged public-objects zip and parse it into a table."""
+    """Download a staged public-objects zip and parse it into a table.
+
+    When ``cache_dir`` is set (or ``PROGENITORS_METADATA_DIR`` / params metadata
+    is available), reuse a local copy newer than eight hours so a warm cron does
+    not re-download the full TNS archive every run.
+    """
+    if cache_dir is None:
+        cache_dir = params.get("metadata") or os.environ.get("PROGENITORS_METADATA_DIR")
+    cache_path = None
+    if cache_dir:
+        cache_path = os.path.join(cache_dir, _TNS_PUBLIC_CACHE_NAME)
+        try:
+            age = time.time() - os.path.getmtime(cache_path)
+        except OSError:
+            age = None
+        if age is not None and age <= _TNS_PUBLIC_CACHE_MAX_AGE_SEC:
+            try:
+                from .sheets.sheetproc import _decompress_metadata_blob
+                with open(cache_path, "rb") as handle:
+                    cached = _decompress_metadata_blob(handle.read())
+                if isinstance(cached, Table) and len(cached) > 0:
+                    logger.info(
+                        "TNS public catalog cache hit (%d object(s), age %.0fs)",
+                        len(cached), age,
+                    )
+                    return cached
+            except Exception as exc:
+                logger.warning("TNS public catalog cache unreadable (%s); re-downloading", exc)
+
     z = fetch_tns_public_objects_zip_bytes(
         filename=filename, base_url=base_url, timeout=timeout
     )
-    return parse_tns_public_objects_zip_bytes(z)
+    table = parse_tns_public_objects_zip_bytes(z)
+    if cache_path and len(table) > 0:
+        try:
+            from .sheets.sheetproc import _atomic_metadata_zstd_dump
+            os.makedirs(os.path.dirname(cache_path) or ".", exist_ok=True)
+            _atomic_metadata_zstd_dump(table, cache_path)
+        except Exception as exc:
+            logger.warning("TNS public catalog cache write failed: %s", exc)
+    return table
 
 
 def normalize_spectral_classification(objtype):
@@ -407,11 +463,12 @@ def prepare_tns_public_crossmatch(tns_table):
 
     Returns
     -------
-    dict
-        Normalized name key -> raw TNS ``type`` string.
+    tuple
+        ``(types, redshifts)``. Each is a dict of normalized name key to the
+        raw TNS ``type`` string or a positive catalog redshift.
     """
     if tns_table is None or len(tns_table) == 0:
-        return {}
+        return {}, {}
 
     col = {c.lower(): c for c in tns_table.colnames}
     for required in ("name", "type"):
@@ -423,14 +480,17 @@ def prepare_tns_public_crossmatch(tns_table):
     name_c = col["name"]
     type_c = col["type"]
     int_c = col.get("internal_names")
+    z_c = col.get("redshift")
 
     lookup = {}
+    redshifts = {}
 
     for row in tns_table:
         typ = row[type_c]
         if _tns_type_blank(typ):
             continue
         typ_str = str(typ).strip()
+        redshift = _positive_redshift(row[z_c]) if z_c else None
 
         names_to_index = [row[name_c]]
         if int_c:
@@ -445,16 +505,47 @@ def prepare_tns_public_crossmatch(tns_table):
             k = _norm_name_key(nm)
             if k:
                 lookup[k] = typ_str
+                if redshift is not None:
+                    redshifts[k] = redshift
 
-    return lookup
+    return lookup, redshifts
 
 
-def _set_tns_bulk_meta(meta, objname, raw_tns_type):
+def _set_tns_bulk_meta(meta, objname, raw_tns_type, redshift=None):
     """Attach TNS object type from bulk catalog so later ``get_classification`` agrees."""
     if objname not in meta:
         meta[objname] = {}
     meta[objname].setdefault("tns", {})
     meta[objname]["tns"]["object_type"] = {"name": str(raw_tns_type).strip()}
+    if redshift is not None:
+        meta[objname]["tns"]["redshift"] = _format_redshift(redshift)
+
+
+def _ensure_catalog_redshift(table, index, redshift):
+    """Fill a blank redshift, and a blank distance derived from it.
+
+    Column filling runs before the public catalog is applied, so a TNS-only
+    redshift is still empty at that point and the distance cell is cleared.
+    Write both back before reclassification and the alert email.
+    """
+    redshift_text = _format_redshift(redshift)
+    if "Redshift" in table.colnames and _positive_redshift(table["Redshift"][index]) is None:
+        table["Redshift"][index] = redshift_text
+    if "Distance" not in table.colnames or str(table["Distance"][index]).strip():
+        return
+    output = _best_distance_uncached(table[index], table)
+    if "distance" not in output or "distance_error" not in output:
+        return
+    table["Distance"][index] = "{0} ({1})".format(
+        output["distance"], output["distance_error"]
+    )
+    if "Distance Method" in table.colnames and not str(table["Distance Method"][index]).strip():
+        table["Distance Method"][index] = output.get("method") or ""
+    if "Ref. (Distance)" in table.colnames and not str(table["Ref. (Distance)"][index]).strip():
+        ref = output.get("reference") or ""
+        if ref and not str(ref).startswith("http"):
+            ref = "https://ui.adsabs.harvard.edu/abs/{0}".format(ref)
+        table["Ref. (Distance)"][index] = ref
 
 
 def apply_tns_public_catalog_to_sndata(sndata, tns_table):
@@ -462,9 +553,9 @@ def apply_tns_public_catalog_to_sndata(sndata, tns_table):
     Crossmatch sheet transients to the TNS public-objects catalog by **name**
     only (``name`` and ``internal_names`` in the catalog vs sheet ``Name``),
     and set ``Classification`` (and per-object ``meta`` TNS type) from the TNS
-    ``type`` field.
+    ``type`` field. A positive catalog redshift fills a blank ``Redshift``.
     """
-    lookup = prepare_tns_public_crossmatch(tns_table)
+    lookup, redshifts = prepare_tns_public_crossmatch(tns_table)
     if not lookup:
         logger.warning("TNS public catalog crossmatch: empty name lookup")
         return
@@ -477,20 +568,32 @@ def apply_tns_public_catalog_to_sndata(sndata, tns_table):
 
         for i in range(len(table)):
             raw_match = None
+            matched_key = None
             for lk in _sheet_name_lookup_keys(table["Name"][i]):
                 if lk in lookup:
                     raw_match = lookup[lk]
+                    matched_key = lk
                     break
             if raw_match is None:
                 continue
             cls = normalize_spectral_classification(raw_match)
             if not cls:
                 continue
+            redshift = redshifts.get(matched_key)
+            current = str(table["Classification"][i]).strip()
+            if current == cls:
+                # Classification already matches; only fill a blank redshift.
+                if redshift is not None:
+                    _set_tns_bulk_meta(table.meta, table["Name"][i], raw_match, redshift)
+                    _ensure_catalog_redshift(table, i, redshift)
+                continue
             table["Classification"][i] = cls
-            _set_tns_bulk_meta(table.meta, table["Name"][i], raw_match)
+            _set_tns_bulk_meta(table.meta, table["Name"][i], raw_match, redshift)
+            if redshift is not None:
+                _ensure_catalog_redshift(table, i, redshift)
             n_name += 1
 
-    logger.info("TNS public catalog applied: %d name match(es)", n_name)
+    logger.info("TNS public catalog applied: %d classification update(s)", n_name)
 
 
 def get_coord(row):
@@ -515,12 +618,22 @@ def get_osc(row, table=None):
 
     return('')
 
+def tns_object_url(name):
+    """Public TNS object page. The path is the sheet name, with no SN/AT prefix."""
+    name = "" if name is None else str(name).strip()
+    if not name:
+        return ""
+    return "https://www.wis-tns.org/object/{0}".format(name)
+
+
 def get_tns(row, table=None):
-
-    url = check_dict(table.meta, [row['Name'],'tns','url'])
-    if url: return(url)
-
-    return('')
+    """TNS object page. The API reply is used when it has one; the name always works."""
+    url = None
+    if table is not None:
+        url = check_dict(table.meta, [row['Name'], 'tns', 'url'])
+    if url:
+        return url
+    return tns_object_url(row['Name'])
 
 def get_yse(row, table=None):
 
@@ -552,25 +665,6 @@ def get_yse_data(row, table=None):
         return({'error': 'timeout data'})
 
     return(out)
-
-    try:
-        r = requests.get(url, auth=(user, password), timeout=90)
-    except requests.exceptions.ReadTimeout:
-        out['error']='timeout data'
-        logger.warning("yse data timeout: %s", row['Name'])
-        return(out)
-    except requests.exceptions.ConnectionError:
-        out['error']='timeout data'
-        logger.warning("yse data connection error: %s", row['Name'])
-        return(out)
-
-    if r.status_code==200:
-        data = json.loads(r.content)
-        out.update(data[name])
-        out['download']=url
-        return(out)
-
-    return({'error': r.status_code})
 
 def add_data(table, add_key):
 
@@ -624,73 +718,231 @@ def check_NED(row):
 
     return(output)
 
+def _local_group_by_name():
+    return {str(h["name"]).strip().upper(): h for h in LOCAL_GROUP_HOSTS}
+
+
+def _glade_empty_table():
+    return Table(
+        names=("GWGC", "HyperLEDA", "z", "RAJ2000", "DEJ2000", "Dist", "BMAG", "Bmag"),
+        dtype=("U64", "U64", float, float, float, float, float, float),
+    )
+
+
+def _transient_redshift(row, table=None):
+    """Best available transient redshift (TNS, then sheet), ignoring host NED z."""
+    meta = getattr(table, "meta", None) if table is not None else None
+    if isinstance(meta, dict):
+        found = _positive_redshift(check_dict(meta, [row["Name"], "tns", "redshift"]))
+        if found is not None:
+            return found
+    try:
+        found = _positive_redshift(row["Redshift"])
+    except (KeyError, TypeError, IndexError):
+        found = None
+    return found
+
+
+def _host_redshift_consistent(z_sn, z_gal):
+    """True when there is no trustworthy conflict between transient and host z."""
+    z_sn = _positive_redshift(z_sn)
+    if z_sn is None:
+        return True
+    if z_gal is None or not is_number(z_gal):
+        return True
+    z_gal = float(z_gal)
+    if not np.isfinite(z_gal):
+        return True
+    # Local Group galaxies often have ~0 or slightly negative recession velocities.
+    z_gal_cmp = max(z_gal, 0.0)
+    dz = abs(z_sn - z_gal_cmp)
+    tol = max(HOST_REDSHIFT_VETO_MIN_DZ, HOST_REDSHIFT_VETO_FRAC * abs(z_sn))
+    return dz <= tol
+
+
+def _glade_max_sep_deg(dist_mpc):
+    """Angular association ceiling from assoc radius / distance, capped globally."""
+    if dist_mpc is None or not is_number(dist_mpc):
+        return float(GLADE_MAX_SEP_DEG)
+    dist_kpc = float(dist_mpc) * 1000.0
+    if not np.isfinite(dist_kpc) or dist_kpc <= 0:
+        return float(GLADE_MAX_SEP_DEG)
+    size_deg = float(np.degrees(GLADE_ASSOC_RADIUS_KPC / dist_kpc))
+    if not np.isfinite(size_deg) or size_deg <= 0:
+        return float(GLADE_MAX_SEP_DEG)
+    return float(min(GLADE_MAX_SEP_DEG, size_deg))
+
+
+def _append_local_group_hosts(result, coord):
+    """Add LMC/SMC/M31/M33 only when the transient is inside their footprint."""
+    if coord is None:
+        return result
+    existing = set()
+    if len(result) and "GWGC" in result.colnames:
+        existing = {
+            str(name).strip().upper()
+            for name in result["GWGC"]
+            if name is not None and str(name).strip() and str(name).strip() != "---"
+        }
+    for host in LOCAL_GROUP_HOSTS:
+        name = str(host["name"]).strip()
+        if name.upper() in existing:
+            continue
+        host_coord = SkyCoord(host["ra"], host["dec"], unit="deg")
+        if coord.separation(host_coord).degree > float(host["footprint_deg"]):
+            continue
+        result.add_row(
+            [
+                name,
+                name,
+                host["z"],
+                host["ra"],
+                host["dec"],
+                host["dist_mpc"],
+                host["bmag"],
+                99.0,
+            ]
+        )
+        existing.add(name.upper())
+    return result
+
+
+def _stale_local_group_ned(row, table, ned_block):
+    """
+    True when cached NED host is an LG galaxy that fails footprint or redshift veto.
+
+    Warm runs otherwise keep these forever; clear them so Host/z/distance rebuild.
+    """
+    if not isinstance(ned_block, dict):
+        return False
+    name = ned_block.get("name")
+    if name is None or not str(name).strip():
+        return False
+    host = _local_group_by_name().get(str(name).strip().upper())
+    if host is None:
+        return False
+    coord = get_coord(row)
+    if coord is None:
+        return True
+    host_coord = SkyCoord(host["ra"], host["dec"], unit="deg")
+    if coord.separation(host_coord).degree > float(host["footprint_deg"]):
+        return True
+    z_sn = _transient_redshift(row, table)
+    z_gal = ned_block.get("redshift", host.get("z"))
+    if not _host_redshift_consistent(z_sn, z_gal):
+        return True
+    sep_deg = ned_block.get("sep_deg")
+    if sep_deg is None or not is_number(sep_deg):
+        sep_deg = coord.separation(host_coord).degree
+    if float(sep_deg) > _glade_max_sep_deg(host.get("dist_mpc")):
+        # Footprint can be larger than the GLADE angular ceiling; still allow
+        # in-footprint LG hosts that pass redshift, but reject if somehow both
+        # outside the size-scaled angle and missing footprint context.
+        if coord.separation(host_coord).degree > float(host["footprint_deg"]):
+            return True
+    return False
+
+
 def check_glade(row, table=None):
     coord = get_coord(row)
     if not coord:
         return({'error': 'no coordinate'})
 
-    result = Vizier.query_region(coord, radius=60*u.arcmin,
-        catalog='VII/281/glade2')
+    z_sn = _transient_redshift(row, table)
 
-    if len(result)==0:
-        return({'error': 'no result'})
+    try:
+        result = Vizier.query_region(coord, radius=60*u.arcmin,
+            catalog='VII/281/glade2')
+    except requests.HTTPError as exc:
+        code = getattr(getattr(exc, "response", None), "status_code", None)
+        logger.warning("glade: query failed for %s (%s)", row["Name"], exc)
+        if code == 404:
+            return({'error': 'not found'})
+        return({'error': 'timeout data'})
+    except requests.RequestException as exc:
+        logger.warning("glade: query failed for %s (%s)", row["Name"], exc)
+        return({'error': 'timeout data'})
 
-    result = result[0]
-    # Get rid of columns that we won't use
-    result = result['GWGC','HyperLEDA','z','RAJ2000','DEJ2000','Dist','BMAG',
-        'Bmag']
+    if len(result) == 0:
+        result = _glade_empty_table()
+    else:
+        result = result[0]
+        # Get rid of columns that we won't use
+        result = result['GWGC','HyperLEDA','z','RAJ2000','DEJ2000','Dist','BMAG',
+            'Bmag']
 
-    mask = result['Bmag']>0
-    result = result[mask]
+        mask = result['Bmag']>0
+        result = result[mask]
 
-    for i,row in enumerate(result):
-        if ((result['GWGC'].mask[i] or row['GWGC']=='---')
-            and ~result['HyperLEDA'].mask[i]):
-            result[i]['GWGC']=row['HyperLEDA']
-            result['GWGC'].mask[i]=False
+        for i, grow in enumerate(result):
+            if ((result['GWGC'].mask[i] or grow['GWGC']=='---')
+                and ~result['HyperLEDA'].mask[i]):
+                result[i]['GWGC']=grow['HyperLEDA']
+                result['GWGC'].mask[i]=False
 
-    for i,row in enumerate(result):
-        if (result['BMAG'].mask[i] and ~result['Bmag'].mask[i] and
-            ~result['Dist'].mask[i]):
-            dm=5.0*np.log10(result['Dist'][i])+25.0
-            result['BMAG'][i]=result['Bmag'][i]-dm
-            result['BMAG'].mask[i]=False
+        for i, grow in enumerate(result):
+            if (result['BMAG'].mask[i] and ~result['Bmag'].mask[i] and
+                ~result['Dist'].mask[i]):
+                dm=5.0*np.log10(result['Dist'][i])+25.0
+                result['BMAG'][i]=result['Bmag'][i]-dm
+                result['BMAG'].mask[i]=False
 
-    # Add objects because GLADE does not contain M31, M33
-    result.add_row(['M31','M31',-0.001001,10.6847929,
-        41.2690650,0.731,-20.10,4.22])
-    result.add_row(['M33','M33',-0.000597,23.4620417,
-        30.6602222,0.832,-18.31,6.29])
-    result.add_row(['LMC','LMC',0.000011,80.85,-69.76,0.04997,-17.75,0.74])
+    # GLADE omits Magellanic Clouds / M31 / M33; add only inside footprints.
+    result = _append_local_group_hosts(result, coord)
 
-    mask = (~result['GWGC'].mask | ~result['HyperLEDA'].mask) &\
-        ~result['z'].mask
-    result = result[mask]
+    if len(result) == 0:
+        return({'error': 'no candidates'})
+
+    def _col_unmasked(col):
+        if hasattr(col, "mask"):
+            return ~np.asarray(col.mask, dtype=bool)
+        return np.ones(len(col), dtype=bool)
+
+    name_ok = _col_unmasked(result["GWGC"]) | _col_unmasked(result["HyperLEDA"])
+    z_ok = _col_unmasked(result["z"])
+    result = result[name_ok & z_ok]
+    if len(result) == 0:
+        return({'error': 'no candidates'})
 
     sep = []
     sep_deg = []
-    # Approximate separation in kpc
-    distmask = result['Dist'].mask
-    for i,row in enumerate(result):
-        c1 = SkyCoord(row['RAJ2000'], row['DEJ2000'], unit='deg')
-        if not distmask[i]:
-            dist = row['Dist'] * 1000.0
+    max_ang = []
+    # Approximate separation in kpc (small-angle); pair with an angular ceiling.
+    dist_ok = _col_unmasked(result["Dist"])
+    for i, grow in enumerate(result):
+        c1 = SkyCoord(grow['RAJ2000'], grow['DEJ2000'], unit='deg')
+        if dist_ok[i]:
+            dist = grow['Dist'] * 1000.0
+            dist_mpc = grow['Dist']
         # Ignore rows that have negative redshift - probably not host anyway
-        elif row['z']<0.0:
+        elif grow['z']<0.0:
             dist = 9.0e9
+            dist_mpc = None
         else:
-            dist = row['z']*100.0*43.4*1000.0
-        sep.append(c1.separation(coord).radian * dist)
-        sep_deg.append(c1.separation(coord).degree)
+            dist = grow['z']*100.0*43.4*1000.0
+            dist_mpc = dist / 1000.0
+        ang = c1.separation(coord).degree
+        sep.append(float(c1.separation(coord).radian * dist))
+        sep_deg.append(float(ang))
+        # In-footprint LG hosts may exceed GLADE_MAX_SEP_DEG; allow their footprint.
+        lg = _local_group_by_name().get(str(grow['GWGC']).strip().upper())
+        if lg is not None:
+            max_ang.append(float(lg["footprint_deg"]))
+        else:
+            max_ang.append(_glade_max_sep_deg(dist_mpc))
 
     result.add_column(Column(sep, name='Separation'))
     result.add_column(Column(sep_deg, name='Separation degree'))
+    result.add_column(Column(max_ang, name='Max separation degree'))
 
-    # Impose a cut at a projected separation of 50 kpc
-    result = result[result['Separation']<50.0]
+    result = result[result['Separation'] < GLADE_MAX_SEP_KPC]
+    result = result[result['Separation degree'] <= result['Max separation degree']]
 
-    # Also impose a cut at a projected separation of 10 degrees
-    result = result[result['Separation degree']<10.0]
+    if z_sn is not None and len(result):
+        keep = np.array([
+            _host_redshift_consistent(z_sn, grow['z']) for grow in result
+        ], dtype=bool)
+        result = result[keep]
 
     if len(result)==0:
         return({'error': 'no candidates'})
@@ -708,9 +960,13 @@ def check_glade(row, table=None):
 
         return(output)
 
-    mask = ~result['GWGC'].mask & ~result['z'].mask & ~result['BMAG'].mask &\
-        (result['GWGC']!='---')
-    result = result[mask]
+    gwgc_ok = _col_unmasked(result["GWGC"])
+    z_ok = _col_unmasked(result["z"])
+    bmag_ok = _col_unmasked(result["BMAG"])
+    not_blank = np.array(
+        [str(name).strip() != "---" for name in result["GWGC"]], dtype=bool
+    )
+    result = result[gwgc_ok & z_ok & bmag_ok & not_blank]
     if len(result)==0:
         return({'error': 'no candidates'})
 
@@ -758,6 +1014,409 @@ def get_jwst_data(row, table=None):
         return({'error': 'bad dict'})
     else:
         return({'data': productlist})
+
+
+# Missions whose cached exposures can appear in an alert. Product tables use
+# the shared instrument_name / filter / start_time / exptime schema.
+_PREEXPLOSION_MISSIONS = (
+    ("hst", "HST"),
+    ("jwst", "JWST"),
+    ("roman", "Roman"),
+    ("euclid", "Euclid"),
+)
+# Sheet / meta keys used by the progenitor cut: any mission with pre-explosion
+# exposure time > 0 passes the imaging requirement.
+_PREEXPLOSION_CUT_MISSIONS = (
+    ("HST (pre-explosion)", "hst"),
+    ("JWST (pre-explosion)", "jwst"),
+    ("Roman (pre-explosion)", "roman"),
+    ("Euclid (pre-explosion)", "euclid"),
+)
+# A Euclid deep field can cover a position with thousands of calibrated frames.
+# The alert lists the earliest exposures and says how many were left out.
+_PREEXPLOSION_EMAIL_LIMIT = 30
+# The archive rejects INTERSECTS(POINT, fov). A 1-arcsec circle is the point
+# of the supernova: neighboring pointings whose footprint only comes close are left out.
+_EUCLID_SEARCH_RADIUS = 1.0 * u.arcsec
+_EUCLID_MAX_ROWS = 10000
+# One survey pass over a field lasts less than a day. A later return is a new visit.
+_EUCLID_VISIT_GAP_DAYS = 1.0
+# Roman WFI FOV is ~0.28° on a side; cone on pointing centers needs this scale.
+_ROMAN_SEARCH_RADIUS = 0.4 * u.deg
+_ROMAN_SCIENCE_EXPOSURE_TYPES = frozenset({"WFI_IMAGE"})
+
+
+def _euclid_frame_query(table, time_col, exp_col, ra_deg, dec_deg, radius_deg):
+    return (
+        "SELECT instrument_name, filter_name, technique, category, "
+        f"{time_col} AS start_time_mjd, {exp_col} AS duration, ra, dec "
+        f"FROM {table} "
+        "WHERE technique = 'IMAGE' "
+        "AND category = 'SCIENCE' "
+        f"AND {exp_col} > 0 "
+        "AND instrument_name IN ('VIS', 'NISP') "
+        f"AND INTERSECTS(CIRCLE({ra_deg:.8f}, {dec_deg:.8f}, {radius_deg:.8f}), fov)=1"
+    )
+
+
+def _euclid_tap(query, ra_deg, dec_deg):
+    from astroquery.esa.euclid import Euclid
+    from astroquery.utils.tap.core import TapPlus
+
+    last_error = None
+    for attempt in range(4):
+        try:
+            # Euclid.launch_job drops maxrec, and the client default is 50 rows.
+            job = TapPlus.launch_job(
+                Euclid, query=query, verbose=False, maxrec=_EUCLID_MAX_ROWS
+            )
+            if job is None:
+                raise RuntimeError("Euclid TAP query failed")
+            table = job.get_results()
+            if table is None:
+                raise RuntimeError("Euclid TAP query returned no table")
+            if len(table) >= _EUCLID_MAX_ROWS:
+                logger.warning(
+                    "euclid: result hit the %d-row cap at ra=%.5f dec=%.5f",
+                    _EUCLID_MAX_ROWS, ra_deg, dec_deg,
+                )
+            return table
+        except Exception as exc:
+            last_error = exc
+            if attempt == 3:
+                break
+            delay = 5.0 * (2 ** attempt)
+            logger.warning(
+                "euclid: query failed (%s); sleeping %.0fs then retry %d/4",
+                exc, delay, attempt + 1,
+            )
+            time.sleep(delay)
+    raise last_error
+
+
+def _query_euclid_frames(ra_deg, dec_deg, radius_deg):
+    """Science VIS and NISP imaging whose footprint contains this position.
+
+    Deep fields are published as calibrated frames. The wide survey is often
+    present only as raw frames, which is where SN 2024vjm's pre-explosion
+    imaging lives. Grism exposures (``SPECTROIMAGE``) and calibration frames
+    (bias, dark, flat, charge injection) are left out.
+    """
+    calibrated = _euclid_tap(
+        _euclid_frame_query(
+            "dr1.calibrated_frame", "start_time_mjd", "duration",
+            ra_deg, dec_deg, radius_deg,
+        ),
+        ra_deg, dec_deg,
+    )
+    raw = _euclid_tap(
+        _euclid_frame_query(
+            "dr1.raw_frame", "obs_time_mjd", "exposure_time",
+            ra_deg, dec_deg, radius_deg,
+        ),
+        ra_deg, dec_deg,
+    )
+    pieces = [table for table in (calibrated, raw) if table is not None and len(table)]
+    if not pieces:
+        return calibrated
+    if len(pieces) == 1:
+        result = pieces[0]
+    else:
+        result = vstack(pieces, join_type="exact")
+    # The archive closes the connection when every object is queried back to back.
+    time.sleep(0.5)
+    return result
+
+
+def _euclid_rows_to_products(frames):
+    """One row per science exposure. Detectors that share a start time collapse."""
+    products = Table(
+        names=("instrument_name", "ra", "dec", "exptime", "filter", "start_time"),
+        dtype=("<U32", float, float, float, "<U32", float),
+    )
+    if frames is None or len(frames) == 0:
+        return products
+    has_category = "category" in frames.colnames
+    seen = set()
+    for frame in frames:
+        technique = str(frame["technique"]).strip().upper()
+        instrument = str(frame["instrument_name"]).strip().upper()
+        if technique != "IMAGE" or instrument not in ("VIS", "NISP"):
+            continue
+        if has_category:
+            category = str(frame["category"]).strip().upper()
+            if category and category != "SCIENCE":
+                continue
+        try:
+            mjd = float(frame["start_time_mjd"])
+            exptime = float(frame["duration"])
+            ra = float(frame["ra"])
+            dec = float(frame["dec"])
+        except (TypeError, ValueError, KeyError):
+            continue
+        if not all(np.isfinite(value) for value in (mjd, exptime, ra, dec)) or exptime <= 0:
+            continue
+        filt = _euclid_filter_name(instrument, frame["filter_name"])
+        key = (instrument, filt, round(mjd, 5), round(exptime, 2))
+        if key in seen:
+            continue
+        seen.add(key)
+        products.add_row((instrument, ra, dec, exptime, filt, mjd))
+    return products
+
+
+def _euclid_filter_name(instrument, filt):
+    text = "" if filt is None else str(filt).strip().upper()
+    if text in {"NAN", "NONE", "--"}:
+        text = ""
+    if instrument == "VIS" and text in {"", "OPEN", "VIS"}:
+        return "VIS"
+    if instrument == "NISP" and text in {"Y", "J", "H"}:
+        return f"NIR_{text}"
+    return text or "-"
+
+
+def get_euclid_data(row, table=None):
+    """Public Euclid DR1 science imaging whose footprint contains this position.
+
+    NIR is the NISP imager. Calibrated frames are used where DR1 has them, and
+    raw wide-survey frames otherwise. Calibration and grism frames are omitted.
+    A failed query is stored as an error so a later run retries it.
+    """
+    coord = get_coord(row)
+    if not coord:
+        return {"error": "no coordinate"}
+    radius_deg = _EUCLID_SEARCH_RADIUS.to(u.deg).value
+    try:
+        frames = _query_euclid_frames(coord.ra.deg, coord.dec.deg, radius_deg)
+    except Exception as exc:
+        logger.warning("euclid: query failed for %s (%s)", row["Name"], exc)
+        return {"error": "timeout data"}
+    return {"data": _euclid_rows_to_products(frames)}
+
+
+def _query_roman_frames(coord, radius):
+    """MAST Roman/WFI cone search near this position."""
+    from astroquery.mast import MastMissions
+
+    mission = MastMissions(mission="roman")
+    radius_deg = radius.to(u.deg).value
+    return mission.query_region(coordinates=coord, radius=radius_deg)
+
+
+def _roman_rows_to_products(frames):
+    """One science WFI exposure per filter/start time (detectors collapse)."""
+    products = Table(
+        names=("instrument_name", "ra", "dec", "exptime", "filter", "start_time"),
+        dtype=("<U32", float, float, float, "<U32", float),
+    )
+    if frames is None or len(frames) == 0:
+        return products
+    seen = set()
+    for frame in frames:
+        exp_type = str(frame["exposure_type"]).strip().upper()
+        if exp_type not in _ROMAN_SCIENCE_EXPOSURE_TYPES:
+            continue
+        category = str(frame["dataset_category"]).strip().lower()
+        if category and category != "detector":
+            continue
+        filt = str(frame["optical_element"]).strip().upper()
+        if not filt or filt in {"DARK", "NONE", "--", "NAN"}:
+            continue
+        try:
+            exptime = float(frame["exposure_time"])
+            ra = float(frame["ra"])
+            dec = float(frame["dec"])
+            mjd = float(Time(str(frame["exposure_start_time"])).mjd)
+        except (TypeError, ValueError, KeyError):
+            continue
+        if not all(np.isfinite(value) for value in (mjd, exptime, ra, dec)) or exptime <= 0:
+            continue
+        key = (filt, round(mjd, 5), round(exptime, 3))
+        if key in seen:
+            continue
+        seen.add(key)
+        products.add_row(("WFI", ra, dec, exptime, filt, mjd))
+    return products
+
+
+def get_roman_data(row, table=None):
+    """Public Roman/WFI science imaging near this position from MAST.
+
+    Detector-level ``WFI_IMAGE`` rows are kept; darks, flats, and skycell
+    mosaics are omitted. Duplicate detectors that share a filter and start
+    time collapse to one product row. A failed query is stored as an error so
+    a later run retries it.
+    """
+    coord = get_coord(row)
+    if not coord:
+        return {"error": "no coordinate"}
+    try:
+        frames = _query_roman_frames(coord, _ROMAN_SEARCH_RADIUS)
+    except Exception as exc:
+        logger.warning("roman: query failed for %s (%s)", row["Name"], exc)
+        return {"error": "timeout data"}
+    return {"data": _roman_rows_to_products(frames)}
+
+
+def _instrument_label(telescope, raw):
+    text = "" if raw is None else str(raw).strip()
+    upper = text.upper()
+    if telescope == "Euclid":
+        if upper.startswith("NISP") or upper.startswith("NIR"):
+            return "NIR"
+        if upper.startswith("VIS"):
+            return "VIS"
+    if telescope == "Roman":
+        if upper.startswith("WFI") or upper in {"", "-"}:
+            return "WFI"
+    labels = {
+        "NIRCAM": "NIRCam",
+        "NIRCAM/IMAGE": "NIRCam",
+        "MIRI": "MIRI",
+        "MIRI/IMAGE": "MIRI",
+        "NIRISS": "NIRISS",
+        "NIRISS/IMAGE": "NIRISS",
+        "WFI": "WFI",
+    }
+    return labels.get(upper, text or "-")
+
+
+def _discovery_mjd(row):
+    try:
+        return float(Time(row["Discovery Date"]).mjd)
+    except (ValueError, TypeError):
+        return None
+
+
+def _exposure_table_before(data, discovery_mjd):
+    if not data or "start_time" not in getattr(data, "colnames", ()):
+        return []
+    if discovery_mjd is None:
+        return []
+    kept = []
+    for prod in data:
+        try:
+            mjd = float(prod["start_time"])
+            exptime = float(prod["exptime"])
+        except (TypeError, ValueError, KeyError):
+            continue
+        if not np.isfinite(mjd) or not np.isfinite(exptime) or exptime <= 0:
+            continue
+        if mjd >= discovery_mjd:
+            continue
+        kept.append(prod)
+    return kept
+
+
+def _summarize_preexplosion_frames(telescope, frames):
+    """Alert lines for one mission.
+
+    Euclid frames from one visit share a filter and fall within a day of each
+    other. Those exposures are one total. HST and JWST stay one line per frame.
+    """
+    parsed = []
+    for prod in frames:
+        instrument = _instrument_label(telescope, prod["instrument_name"])
+        filt = str(prod["filter"]).strip() or "-"
+        mjd = float(prod["start_time"])
+        exptime = float(prod["exptime"])
+        parsed.append((mjd, instrument, filt, exptime))
+    if telescope != "Euclid":
+        lines = []
+        seen = set()
+        for mjd, instrument, filt, exptime in parsed:
+            line = f"{telescope} {instrument} {mjd:.2f} {filt} {exptime:.1f}"
+            if line in seen:
+                continue
+            seen.add(line)
+            lines.append((mjd, telescope, line))
+        return lines
+
+    parsed.sort(key=lambda item: (item[1], item[2], item[0]))
+    grouped = []
+    for mjd, instrument, filt, exptime in parsed:
+        if (
+            grouped
+            and grouped[-1]["instrument"] == instrument
+            and grouped[-1]["filter"] == filt
+            and mjd - grouped[-1]["last_mjd"] <= _EUCLID_VISIT_GAP_DAYS
+        ):
+            grouped[-1]["exptime"] += exptime
+            grouped[-1]["last_mjd"] = mjd
+            continue
+        grouped.append({
+            "mjd": mjd,
+            "last_mjd": mjd,
+            "instrument": instrument,
+            "filter": filt,
+            "exptime": exptime,
+        })
+    return [
+        (
+            group["mjd"],
+            telescope,
+            f"{telescope} {group['instrument']} {group['mjd']:.2f} "
+            f"{group['filter']} {group['exptime']:.1f}",
+        )
+        for group in grouped
+    ]
+
+
+def ensure_imaging_data(row, table=None, directory=None):
+    """Load sidelined HST/JWST/Euclid/Roman product tables for one object if needed."""
+    if table is None:
+        table = getattr(row, "table", None)
+    if table is None:
+        return False
+    if directory is None:
+        directory = params.get("metadata") or os.environ.get("PROGENITORS_METADATA_DIR")
+    if not directory:
+        return False
+    from .sheets.sheetproc import load_object_imaging
+    return load_object_imaging(table.meta, row["Name"], directory)
+
+
+def preexplosion_imaging_lines(row, table=None):
+    """Lines like ``JWST NIRCam 60201.21 F200W 359.0`` for cached pre-explosion frames."""
+    if table is None:
+        table = getattr(row, "table", None)
+    if table is None:
+        return []
+    ensure_imaging_data(row, table=table)
+    discovery_mjd = _discovery_mjd(row)
+    if discovery_mjd is None:
+        return []
+    lines = []
+    for key, telescope in _PREEXPLOSION_MISSIONS:
+        data = check_dict(table.meta, [row["Name"], key, "data"])
+        frames = _exposure_table_before(data, discovery_mjd)
+        lines.extend(_summarize_preexplosion_frames(telescope, frames))
+    lines.sort()
+    body = [line for _, _, line in lines]
+    extra = len(body) - _PREEXPLOSION_EMAIL_LIMIT
+    if extra <= 0:
+        return body
+    return body[:_PREEXPLOSION_EMAIL_LIMIT] + [
+        f"... and {extra} more pre-explosion exposures"
+    ]
+
+
+def preexplosion_seconds(row, table, mission):
+    """Total cached exposure time, in seconds, taken before discovery."""
+    if table is None:
+        return 0.0
+    block = check_dict(table.meta, [row["Name"], mission])
+    if isinstance(block, dict) and is_number(block.get("preexplosion_seconds")):
+        return float(block["preexplosion_seconds"])
+    discovery_mjd = _discovery_mjd(row)
+    if discovery_mjd is None:
+        return 0.0
+    data = check_dict(table.meta, [row["Name"], mission, "data"])
+    total = 0.0
+    for prod in _exposure_table_before(data, discovery_mjd):
+        total += float(prod["exptime"])
+    return total
 
 
 def _osc_github_repo_list(disc_year):
@@ -966,6 +1625,17 @@ def get_classification(row, table=None):
 
     return normalize_spectral_classification(objtype)
 
+def _preexplosion_seconds_from_column(value):
+    """Parse a sheet pre-explosion exposure cell without touching the product table."""
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if not np.isfinite(seconds) or seconds <= 0.0:
+        return 0.0
+    return seconds
+
+
 def get_classification_mask(table):
 
     if 'Classification' not in table.keys():
@@ -981,6 +1651,9 @@ def get_classification_mask(table):
     pre_m = np.zeros(n, dtype=bool)
     rz_m = np.zeros(n, dtype=bool)
     dist_m = np.zeros(n, dtype=bool)
+    pre_colnames = {
+        col: (col in table.colnames) for col, _mission in _PREEXPLOSION_CUT_MISSIONS
+    }
 
     for i, row in enumerate(table):
         cls = row['Classification']
@@ -991,11 +1664,18 @@ def get_classification_mask(table):
         else:
             class_m[i] = False
 
-        exptime = get_hst_pre(row, table=table)
-        if not exptime or float(exptime) == 0.0 or np.isnan(float(exptime)):
-            pre_m[i] = True
-        else:
-            pre_m[i] = False
+        # Any of HST / JWST / Roman / Euclid pre-explosion imaging passes.
+        # Prefer filled sheet columns; otherwise use cached mission scalars.
+        has_preexplosion = False
+        for col, mission in _PREEXPLOSION_CUT_MISSIONS:
+            if pre_colnames[col]:
+                seconds = _preexplosion_seconds_from_column(row[col])
+            else:
+                seconds = preexplosion_seconds(row, table, mission)
+            if seconds > 0.0:
+                has_preexplosion = True
+                break
+        pre_m[i] = not has_preexplosion
 
         redshift = get_redshift(row, table=table)
         if not redshift or not is_number(redshift) or float(redshift) > 0.02:
@@ -1029,25 +1709,19 @@ def get_ads_data(row, table=None):
 
     return_val = {}
     for t in tries:
-        url = baseurl.format(row['Name'])
+        url = baseurl.format(requests.utils.quote(str(t)))
         try:
-            r = requests.get(url, headers=ads_headers)
-        except requests.exceptions.ConnectionError:
+            r = requests.get(url, headers=ads_headers, timeout=60)
+        except requests.RequestException:
             return({'error': 'timeout error'})
 
         if r.status_code==200 and 'response' in r.json().keys():
             output = r.json()['response']
-            if 'docs' in output.keys() and  output['numFound']>0:
-                if not return_val:
-                    return_val=output
-                else:
-                    bibcodes = [v['bibcode'] for v in return_val['docs']]
-                    for val in output['docs']:
-                        if val['bibcode'] not in bibcodes:
-                            return_val['docs'].append(val)
-                            return_val['numFound']+=1
-
-            return_val['error']=None
+            if 'docs' in output.keys() and output['numFound']>0:
+                return_val = output
+                return_val['error'] = None
+                return return_val
+            return_val['error'] = None
 
     return(return_val)
 
@@ -1061,7 +1735,7 @@ def get_host_distance(row, table=None):
 
     # If there is not host data then can't do a search for NED data
     if name is None or not name or name in ['---']:
-        return({})
+        return({'error': 'no host'})
 
     url = 'https://ned.ipac.caltech.edu/cgi-bin/nDistance?name={0}'
     name_fmt = name.strip().replace(' ','+')
@@ -1071,7 +1745,7 @@ def get_host_distance(row, table=None):
         r = requests.get(url)
     except requests.exceptions.ConnectionError:
         logger.warning("ned distance connection error: %s", row['Name'])
-        return({})
+        return({'error': 'timeout data'})
 
     if r.status_code==200:
         try:
@@ -1102,18 +1776,54 @@ def get_host_distance(row, table=None):
     return({'table': None})
 
 def get_best_distance(row, table=None):
+    """Distance for one row.
 
-    table = check_dict(table.meta, [row['Name'],'distance','table'])
+    The column pipeline and the classification mask both ask for this. Cache
+    the result on the parent table so a later call for the same name does not
+    walk the distance catalog again. The cache is not stored in ``meta`` and
+    is not written to the metadata files.
+    """
+    parent = table
+    name = None
+    cache = None
+    if parent is not None:
+        try:
+            name = row['Name']
+        except Exception:
+            name = None
+    if parent is not None and name is not None:
+        cache = getattr(parent, "_best_distance_cache", None)
+        if cache is None:
+            cache = {}
+            setattr(parent, "_best_distance_cache", cache)
+        if name in cache:
+            return cache[name]
 
-    if table:
-        mask = table['err(m-M)']>0
-        table = table[mask]
+    output = _best_distance_uncached(row, parent)
+    if cache is not None:
+        cache[name] = output
+    return output
+
+
+def _best_distance_uncached(row, table):
+    if table is None:
+        return {}
+
+    from .sheets.sheetproc import ensure_astropy_table
+
+    dist_table = ensure_astropy_table(
+        check_dict(table.meta, [row['Name'], 'distance', 'table'])
+    )
+
+    if dist_table:
+        mask = dist_table['err(m-M)'] > 0
+        dist_table = dist_table[mask]
 
         for m in dm_hierarchy:
-            if any([t in table['Method'] for t in m['keys']]):
-                mask = np.array([l in m['keys'] for l in table['Method']])
-                best = table[mask]
-                idx = np.argmax([row['REFCODE'][0:4] for row in best])
+            if any([t in dist_table['Method'] for t in m['keys']]):
+                mask = np.array([l in m['keys'] for l in dist_table['Method']])
+                best = dist_table[mask]
+                idx = np.argmax([r['REFCODE'][0:4] for r in best])
                 best = best[idx]
 
                 dist = 10**(0.2*(best['(m-M)']-25.0))
@@ -1185,33 +1895,61 @@ def get_disc_date(row, table=None):
 
     return('')
 
+def _positive_redshift(value):
+    """Finite redshift above zero, or None when the cell is blank or not numeric."""
+    if value is None or not is_number(value):
+        return None
+    redshift = float(value)
+    if not np.isfinite(redshift) or redshift <= 0:
+        return None
+    return redshift
+
+
+def _format_redshift(value):
+    return round_to_n(value, 6)
+
+
 def get_redshift(row, table=None):
+    """Transient redshift: TNS, then sheet, then OSC; NED host z only as fallback.
 
-    ned_redshift = check_dict(table.meta, [row['Name'], 'ned', 'redshift'])
-    if ned_redshift and is_number(ned_redshift):
-        return(round_to_n(ned_redshift, 6))
+    Host (NED) redshift must not override a trustworthy transient redshift when
+    the two disagree (e.g. high-z SN falsely tied to the LMC).
+    """
+    meta = getattr(table, "meta", None) if table is not None else None
+    tns_z = None
+    osc_z = None
+    ned_z = None
+    if isinstance(meta, dict):
+        tns_z = _positive_redshift(check_dict(meta, [row["Name"], "tns", "redshift"]))
+        osc_z = _positive_redshift(check_dict(meta, [row["Name"], "osc", "redshift"]))
+        ned_z = _positive_redshift(check_dict(meta, [row["Name"], "ned", "redshift"]))
+    try:
+        row_z = _positive_redshift(row["Redshift"])
+    except (KeyError, TypeError, IndexError):
+        row_z = None
 
-    osc_redshift = check_dict(table.meta, [row['Name'], 'osc', 'redshift'])
-    if osc_redshift and is_number(osc_redshift):
-        return(round_to_n(osc_redshift, 6))
-
-    return('')
+    for found in (tns_z, row_z, osc_z):
+        if found is not None:
+            return _format_redshift(found)
+    if ned_z is not None:
+        # Use host z only when no transient z exists, or they are consistent.
+        transient = tns_z if tns_z is not None else row_z
+        if transient is None or _host_redshift_consistent(transient, ned_z):
+            return _format_redshift(ned_z)
+    return ""
 
 def get_yse_targets(yse_sql_query='160'):
-    url = 'https://ziggy.ucolick.org/yse/explorer/{0}/download?format=csv'
-    url = url.format(yse_sql_query)
-    try:
-        r = requests.get(url)
-    except requests.exceptions.ConnectionError:
-        return(None)
-    if r.status_code==200:
-        table = ascii.read(r.text)
-        for key in table.keys():
-            if 'name' in key:
-                table.rename_column(key, 'name')
-        return(table)
-    else:
-        return(None)
+    """Deprecated: YSE explorer CSV requires a browser session and is unused.
+
+    Target ingest now uses :func:`fetch_tns_public_objects_table` via
+    :func:`add_yse_targets`. Kept for call-site compatibility.
+    """
+    logger.warning(
+        "get_yse_targets is deprecated; progenitors ingest uses the TNS public "
+        "objects cache instead of YSE explorer query %s",
+        yse_sql_query,
+    )
+    return None
 
 def get_yse_target_photometry():
     url = 'https://ziggy.ucolick.org/yse/explorer/218/download?format=csv'
@@ -1228,72 +1966,269 @@ def get_yse_target_photometry():
     else:
         return(None)
 
-def add_yse_targets(sndata, yse_sql_query='160'):
 
-    yse_targets = get_yse_targets(yse_sql_query=yse_sql_query)
-    if not yse_targets: return(sndata)
+# Sheet bins used when merging newly discovered catalog targets (matches gather_type).
+_TARGET_SHEET_TYPE_INDEX = {
+    "Type Ia": [
+        "SN Ia", "SN Ia Pec", "SN Ia-91bg", "SN Ia-02cx", "SN Ia-91bg-like",
+        "SN Ia-91T", "SN Ia-pec", "SN I", "SN Iax[02cx-like]", "SN Ia-91T-like",
+        "SN Ia-CSM", "SN Iax",
+    ],
+    "Type Ib/c": [
+        "SN Ib", "SN Ic", "SN Ib/c", "SN Ic BL", "SN Ic-BL", "SN Ib-pec",
+        "SN Ibn", "SN Ib Pec", "SN Ib-Ca-rich", "SN Icn", "SN Ib (Ca rich)",
+        "SN Ib/Ic (Ca rich)",
+    ],
+    "Type II-P/II-L": [
+        "SN II", "SN II P", "SN IIP", "SN II Pec", "SN II-P", "SN II-L",
+    ],
+    "Type IIn": [
+        "LBV", "SN IIn", "SN IIn/LBV", "SN IIn-pec/LBV", "SN LBV to IIn",
+        "LBV to IIn", "SN IIn-pec",
+    ],
+    "Type IIb": ["SN IIb"],
+}
 
+
+def _sheet_key_for_classification(specclass, available_keys):
+    """Map a TNS/OSC type string onto an existing sheet tab name."""
+    norm = normalize_spectral_classification(specclass) or ""
+    other_key = "Other" if "Other" in available_keys else next(iter(available_keys), "Other")
+    if not norm:
+        return other_key
+    for sheet_key, tokens in _TARGET_SHEET_TYPE_INDEX.items():
+        if sheet_key in available_keys and norm in tokens:
+            return sheet_key
+    return other_key
+
+
+def _existing_sheet_names(sndata):
+    """Name set for O(1) membership tests when merging catalog targets."""
+    names = set()
+    for table in sndata.values():
+        if "Name" not in getattr(table, "colnames", ()):
+            continue
+        for name in table["Name"]:
+            text = str(name).strip()
+            if text:
+                names.add(text)
+    return names
+
+
+def _tns_discovery_date_str(value):
+    if value is None:
+        return ""
+    text = str(value).strip()
+    if not text or text in ("--", "nan", "None"):
+        return ""
+    try:
+        return Time(text).datetime.strftime("%Y-%m-%d %H:%M:%S")
+    except (ValueError, TypeError):
+        return text
+
+
+_SN_INGEST_TYPES = frozenset(
+    token for tokens in _TARGET_SHEET_TYPE_INDEX.values() for token in tokens
+)
+
+
+def _tns_type_is_supernova(typ):
+    """True when TNS ``type`` maps to a core SN sheet class (not AGN/TDE/etc.)."""
+    if _tns_type_blank(typ):
+        return False
+    norm = normalize_spectral_classification(typ)
+    return bool(norm) and norm in _SN_INGEST_TYPES
+
+
+def add_yse_targets(sndata, yse_sql_query="160", tns_table=None):
+    """
+    Merge new transients into the sheet tables from the TNS public-objects cache.
+
+    Historically this pulled YSE-PZ explorer query ``yse_sql_query`` (all YSE
+    transients). That endpoint now requires a logged-in session, so ingest uses
+    the same TNS public catalog already cached for classification updates.
+
+    Triage (see ``TNS_INGEST_*`` in settings): by default only spectroscopically
+    classified supernovae with redshift ``< TNS_INGEST_MAX_REDSHIFT`` are added,
+    so the cold merge stays tractable. ``yse_sql_query`` is ignored.
+    """
+    del yse_sql_query  # legacy CLI/pipeline argument; TNS cache replaces explorer SQL.
+    if tns_table is None:
+        tns_table = fetch_tns_public_objects_table()
+    if tns_table is None or len(tns_table) == 0:
+        logger.warning("tns ingest: empty public catalog; no new targets merged")
+        return sndata
+
+    required = {"name", "ra", "declination", "discoverydate", "type", "redshift"}
+    missing = sorted(required - set(tns_table.colnames))
+    if missing:
+        logger.warning(
+            "tns ingest: public catalog missing columns %s; skipping merge", missing
+        )
+        return sndata
+
+    available_keys = list(sndata.keys())
+    if not available_keys:
+        return sndata
+
+    existing = _existing_sheet_names(sndata)
     new_targets = 0
-    for row in yse_targets:
+    skipped_untyped = 0
+    skipped_not_sn = 0
+    skipped_redshift = 0
+    z_max = float(TNS_INGEST_MAX_REDSHIFT)
 
-        if any([row['name'] in sndata[key]['Name'] for key in sndata.keys()]):
+    for row in tns_table:
+        name = str(row["name"]).strip() if row["name"] is not None else ""
+        if not name or name in existing:
             continue
-        # Check for data quality issues - will need to skip bad data format
-        if row['disc_date']=='--' or not row['disc_date']:
+        if _tns_type_blank(row["type"]):
+            skipped_untyped += 1
+            continue
+        if TNS_INGEST_REQUIRE_SUPERNOVA_TYPE and not _tns_type_is_supernova(row["type"]):
+            skipped_not_sn += 1
+            continue
+        z = _positive_redshift(row["redshift"])
+        if z is None or not (z < z_max):
+            skipped_redshift += 1
+            continue
+        date_str = _tns_discovery_date_str(row["discoverydate"])
+        if not date_str:
+            continue
+        try:
+            ra_deg = float(row["ra"])
+            dec_deg = float(row["declination"])
+        except (TypeError, ValueError):
+            continue
+        if not np.isfinite(ra_deg) or not np.isfinite(dec_deg):
             continue
 
-        new_targets += 1
-
-        specclass = row['TNS_spec_class']
-        add_key = 'Other'
-        if specclass=='SN Ia': add_key = 'Type Ia'
-        if specclass=='SN Iax[02cx-like]': add_key = 'Type Ia'
-        if specclass=='SN IIb': add_key = 'Type IIb'
-        if specclass=='SN Ib': add_key = 'Type Ib/c'
-        if specclass=='SN Ic': add_key = 'Type Ib/c'
-        if specclass=='SN Ib Pec': add_key = 'Type Ib/c'
-        if specclass=='SN Ic-BL': add_key = 'Type Ib/c'
-        if specclass=='SN IIP': add_key = 'Type II-P/II-L'
-        if specclass=='SN IIL': add_key = 'Type II-P/II-L'
-        if specclass=='SN II': add_key = 'Type II-P/II-L'
-        if specclass=='SN II Pec': add_key = 'Type II-P/II-L'
-        if specclass=='SN IIn': add_key = 'Type IIn'
-        if specclass=='LBV': add_key = 'Type IIn'
-        if specclass=='SN Ia-91T-like': add_key = 'Type Ia'
-        if specclass=='AGN': add_key = 'Other'
-        if specclass=='Other': add_key = 'Other'
-        if specclass=='SLSN-I': add_key = 'Other'
-        if specclass=='SN IIn-pec': add_key = 'Type IIn'
-        if specclass=='SN Ib-Ca-rich': add_key = 'Type Ib/c'
-        if specclass=='SN Ib (Ca rich)': add_key = 'Type Ib/c'
-        if specclass=='FRB': add_key = 'Other'
-        if str(specclass)=='--': add_key = 'Other'
-        if specclass=='CV': add_key = 'Other'
-        if specclass=='SN Icn': add_key = 'Type Ib/c'
-        if specclass=='Varstar': add_key = 'Other'
-        if specclass=='SN Ia-CSM': add_key = 'Type Ia'
-
-        coord = SkyCoord(row['transient_RA'], row['transient_Dec'], unit='deg')
-        ra, dec = coord.to_string(style='hmsdms', sep=':', precision=3).split()
-        date_str = Time(row['disc_date']).datetime.strftime('%Y-%m-%d %H:%M:%S')
+        specclass = normalize_spectral_classification(row["type"])
+        add_key = _sheet_key_for_classification(specclass, available_keys)
+        coord = SkyCoord(ra_deg, dec_deg, unit="deg")
+        ra, dec = coord.to_string(style="hmsdms", sep=":", precision=3).split()
+        redshift = _format_redshift(z)
 
         new_row = []
-        for tab_key in sndata[add_key].keys():
-            if tab_key=='Name': new_row.append(row['name'])
-            elif tab_key=='RA': new_row.append(ra)
-            elif tab_key=='Dec': new_row.append(dec)
-            elif tab_key=='Redshift': new_row.append(str(row['redshift']))
-            elif tab_key=='Discovery Date': new_row.append(date_str)
-            else: new_row.append('')
-
+        for tab_key in sndata[add_key].colnames:
+            if tab_key == "Name":
+                new_row.append(name)
+            elif tab_key == "RA":
+                new_row.append(ra)
+            elif tab_key == "Dec":
+                new_row.append(dec)
+            elif tab_key == "Redshift":
+                new_row.append(redshift)
+            elif tab_key == "Discovery Date":
+                new_row.append(date_str)
+            elif tab_key == "Classification":
+                new_row.append(specclass or "")
+            else:
+                new_row.append("")
         sndata[add_key].add_row(new_row)
+        existing.add(name)
+        new_targets += 1
 
-    logger.info("yse: %d new target(s) merged into sheets", new_targets)
+    logger.info(
+        "tns ingest: %d new SN target(s) with z<%s merged "
+        "(skipped unclassified=%d, non-SN=%d, redshift=%d)",
+        new_targets,
+        z_max,
+        skipped_untyped,
+        skipped_not_sn,
+        skipped_redshift,
+    )
+    return sndata
 
-    return(sndata)
+ALERT_LEDGER_FILENAME = "alerted.json"
+
+
+def alert_ledger_path(directory):
+    """Local record of supernovae already known to be in the alert sample."""
+    return os.path.join(directory, ALERT_LEDGER_FILENAME)
+
+
+def load_alert_ledger(directory):
+    """Return known names, or None when the ledger has not been created yet."""
+    path = alert_ledger_path(directory)
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as handle:
+        data = json.load(handle)
+    return {str(name).strip() for name in data.get("names", []) if str(name).strip()}
+
+
+def save_alert_ledger(directory, names):
+    """Atomically write the known-name ledger next to the metadata cache."""
+    os.makedirs(directory, exist_ok=True)
+    path = alert_ledger_path(directory)
+    payload = {"names": sorted({str(name).strip() for name in names if str(name).strip()})}
+    fd, tmp_path = tempfile.mkstemp(prefix=".alerted.", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def qualifying_alert_rows(tables, sheet_keys):
+    """Rows that pass the progenitor cut on a core science tab, one per name."""
+    chosen = []
+    seen = set()
+    for key in sheet_keys:
+        table = tables.get(key)
+        if table is None:
+            continue
+        mask = table.meta.get("mask")
+        if mask is None:
+            continue
+        for ii, row in enumerate(table):
+            if mask[ii]:
+                continue
+            name = str(row["Name"]).strip()
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            chosen.append(row)
+    return chosen
+
+
+def mast_portal_url(coord):
+    """MAST portal search centered on this coordinate, 2 arcmin across."""
+    query = "{0:.6f},{1:.6f};radius=0.033333".format(coord.ra.deg, coord.dec.deg)
+    return (
+        "https://mast.stsci.edu/portal/Mashup/Clients/Mast/Portal.html?searchQuery="
+        + quote(query, safe="")
+    )
+
+
+def esa_sky_euclid_url(coord):
+    """ESA Sky on the Euclid DR1 colour HiPS at this coordinate."""
+    target = "{0:.6f} {1:.6f}".format(coord.ra.deg, coord.dec.deg)
+    return (
+        "https://sky.esa.int/esasky?target="
+        + quote(target)
+        + "&fov=0.5&hips="
+        + quote("Euclid DR1 Colour Wide")
+        + "&sci=true"
+    )
+
+
+def _alert_link(url):
+    return '<a href="{0}">{0}</a>'.format(url)
+
 
 def post_alert(row):
-
+    """Email one newly classified in-volume transient. Return True on success."""
     from_addr = email_args['from_addr']
     smtpserver = email_args['smtpserver']
     gmail_login = email_args['gmail_login']
@@ -1302,16 +2237,34 @@ def post_alert(row):
 
     email_summary = 'New Supernova Progenitor Target<br>'
     email_summary += '{0}<br>'.format(row['Name'])
+    email_summary += '{0} {1}<br>'.format(row['RA'], row['Dec'])
     email_summary += '{0}<br>'.format(row['Classification'])
     email_summary += '{0}<br>'.format(row['Host'])
     email_summary += 'z={0}<br>'.format(row['Redshift'])
     email_summary += '{0} Mpc<br>'.format(row['Distance'])
     email_summary += '{0}<br>'.format(row['Discovery Date'])
     email_summary += '{0}<br>'.format(row['YSEPZ'])
-    email_summary += '{0}<br>'.format(row['TNS'])
+    tns_url = str(row['TNS']).strip() or tns_object_url(row['Name'])
+    email_summary += 'TNS: {0}<br>'.format(_alert_link(tns_url))
+    coord = get_coord(row)
+    if coord is not None:
+        email_summary += 'MAST: {0}<br>'.format(_alert_link(mast_portal_url(coord)))
+        email_summary += 'ESA Sky: {0}<br>'.format(_alert_link(esa_sky_euclid_url(coord)))
+    imaging = preexplosion_imaging_lines(row)
+    email_summary += '<br>Pre-explosion imaging:<br>'
+    if imaging:
+        email_summary += '<br>'.join(imaging)
+    else:
+        email_summary += 'none in the HST, JWST, or Euclid cache'
 
-    resp=sendEmail(from_addr, email, email_args['subject'],
+    return sendEmail(from_addr, email, email_args['subject'],
         email_summary, gmail_login, gmail_password, smtpserver)
+
+# Only transient failures are retried. Permanent misses (no host, 404 catalog,
+# empty GLADE, empty TNS object reply) used to refetch every warm cron and
+# force a full sheet rewrite.
+_RETRYABLE_META_ERRORS = frozenset(("timeout", "timeout data", 403))
+
 
 def add_metadata(table, method, redo=False, redo_obj=None):
 
@@ -1321,6 +2274,10 @@ def add_metadata(table, method, redo=False, redo_obj=None):
         table.meta['hst']=None
     if method=='jwst' and 'jwst' not in table.meta.keys():
         table.meta['jwst']=None
+    if method=='euclid' and 'euclid' not in table.meta.keys():
+        table.meta['euclid']=None
+    if method=='roman' and 'roman' not in table.meta.keys():
+        table.meta['roman']=None
 
     if method not in get_metadata.keys():
         logger.warning("metadata: unknown method %r", method)
@@ -1341,6 +2298,17 @@ def add_metadata(table, method, redo=False, redo_obj=None):
         if row['Name'] in redo_obj:
             redo = True
 
+        # A one-object redo should not query Euclid/Roman for the whole sample.
+        # Euclid's archive drops the connection after a few hundred rapid queries.
+        # A normal run still fills in objects that do not have that metadata.
+        if (
+            method in ("euclid", "roman")
+            and redo_obj
+            and row["Name"] not in redo_obj
+            and not orig_redo
+        ):
+            continue
+
         if row['Name'] not in objs:
             redo = True
             table.meta[row['Name']] = {}
@@ -1353,11 +2321,22 @@ def add_metadata(table, method, redo=False, redo_obj=None):
             redo = True
             logger.debug("metadata %s: empty cache for %s", method, row['Name'])
         elif ('error' in table.meta[row['Name']][method].keys() and
-              (table.meta[row['Name']][method]['error'] in ['timeout',
-                  'timeout data', 403, 'bad dict'])):
+              (table.meta[row['Name']][method]['error'] in _RETRYABLE_META_ERRORS)):
             redo = True
             logger.debug("metadata %s: retry after error for %s (%s)", method,
                          row['Name'], table.meta[row['Name']][method].get('error'))
+        elif (
+            method == "ned"
+            and _stale_local_group_ned(row, table, table.meta[row["Name"]].get("ned"))
+        ):
+            redo = True
+            # Host distance was fetched for the bad LG association; force refresh.
+            table.meta[row["Name"]].pop("distance", None)
+            logger.info(
+                "metadata ned: clearing stale Local Group host for %s (%s)",
+                row["Name"],
+                table.meta[row["Name"]].get("ned", {}).get("name"),
+            )
 
         if redo:
             logger.debug("metadata %s: fetch %s", method, row['Name'])
@@ -1366,6 +2345,8 @@ def add_metadata(table, method, redo=False, redo_obj=None):
             n_fetch += 1
 
     logger.info("metadata %s: %d rows, %d fetches", method, len(table), n_fetch)
+    prev = int(getattr(table, "_metadata_fetch_count", 0) or 0)
+    table._metadata_fetch_count = prev + n_fetch
 
     return(table)
 
@@ -1376,7 +2357,9 @@ get_metadata = {'osc': get_osc_data,
                 'distance': get_host_distance,
                 'ads': get_ads_data,
                 'hst': get_hst_data,
-                'jwst': get_jwst_data,}
+                'jwst': get_jwst_data,
+                'euclid': get_euclid_data,
+                'roman': get_roman_data,}
 
 def get_ads_ref(row, table, typ):
 
@@ -1477,8 +2460,8 @@ def get_tns_source(row, tns_cert_type):
         'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/50.0.2661.102 '+\
         'Safari/537.36'}
     try:
-        r = requests.get(url, headers=headers)
-    except requests.exceptions.ConnectionError:
+        r = requests.get(url, headers=headers, timeout=20)
+    except requests.RequestException:
         return(source)
 
     if r.status_code==200:
@@ -1553,36 +2536,113 @@ def gather_type(sndata, sn_type):
                   'Other': ['ILRT','LRN','SN','Nova','TDE','--','AGN',
                     'Other','SLSN-I','CV','Varstar','FRB'],}
 
-    new_table = sndata[sn_type].copy()[:0]
-    new_table.meta = {}
-
+    meta = {}
     # Copy over previous metadata not associated with a specific object
-    for key in ['all_sndata', 'curr_table','mask','jwst','hst']:
+    for key in ['all_sndata', 'curr_table', 'mask', 'jwst', 'hst']:
         if key in sndata[sn_type].meta.keys():
-            new_table.meta[key] = sndata[sn_type].meta[key]
+            meta[key] = sndata[sn_type].meta[key]
 
-    names_in_new = set()
-    acceptable_types = frozenset(type_index[sn_type] + ['Candidate', ''])
-    for row in sndata[sn_type]:
-        if str(row['Classification']) in acceptable_types:
-            nm = row['Name']
-            if nm not in names_in_new:
-                new_table.add_row(row)
-                new_table.meta[nm] = sndata[sn_type].meta[nm]
-                names_in_new.add(nm)
+    seen = set()
+    pieces = []
+    home = _take_classified_rows(
+        sndata[sn_type],
+        frozenset(type_index[sn_type] + ['Candidate', '']),
+        seen,
+        meta,
+    )
+    if home is not None:
+        pieces.append(home)
+    strict = frozenset(type_index[sn_type])
+    for typ, table in sndata.items():
+        if typ == sn_type:
+            continue
+        part = _take_classified_rows(table, strict, seen, meta)
+        if part is not None:
+            pieces.append(part)
 
-    acceptable_types = frozenset(type_index[sn_type])
-    for typ in sndata.keys():
-        if typ==sn_type: continue
-        for row in sndata[typ]:
-            if row['Classification'] in acceptable_types:
-                nm = row['Name']
-                if nm not in names_in_new:
-                    new_table.add_row(row)
-                    new_table.meta[nm] = sndata[typ].meta[nm]
-                    names_in_new.add(nm)
+    if not pieces:
+        new_table = sndata[sn_type][:0].copy()
+    elif len(pieces) == 1:
+        new_table = pieces[0]
+    else:
+        new_table = vstack(pieces, metadata_conflicts='silent')
+    new_table.meta = meta
+    return new_table
 
-    return(new_table)
+
+def _take_classified_rows(table, allowed, seen, meta):
+    """Rows whose classification is allowed and whose name is not yet seen."""
+    if table is None or len(table) == 0:
+        return None
+    if 'Name' not in table.colnames or 'Classification' not in table.colnames:
+        return None
+    keep = []
+    names = table['Name']
+    classes = table['Classification']
+    for i in range(len(table)):
+        if str(classes[i]) not in allowed:
+            continue
+        nm = names[i]
+        if nm in seen:
+            continue
+        seen.add(nm)
+        keep.append(i)
+        if nm in table.meta:
+            meta[nm] = table.meta[nm]
+    if not keep:
+        return None
+    # Slicing keeps the parent meta, including every object's imaging tables.
+    # Drop it before vstack; object meta was already copied into ``meta``.
+    part = table[keep]
+    part.meta = {}
+    return part
+
+
+def place_unbinned_rows(sndata, new_sndata, other_key='Other'):
+    """Move names that no science tab accepted onto ``other_key`` in one stack.
+
+    ``Table.add_row`` copies the whole table each call. Doing that once per
+    leftover transient dominated the reclassification step.
+    """
+    if other_key not in new_sndata:
+        return new_sndata
+    placed = set()
+    for table in new_sndata.values():
+        if 'Name' in table.colnames:
+            placed.update(str(x) for x in table['Name'])
+    other = new_sndata[other_key]
+    other_meta = other.meta
+    pieces = []
+    for key, table in sndata.items():
+        if table is None or len(table) == 0 or 'Name' not in table.colnames:
+            continue
+        keep = []
+        for i, nm in enumerate(table['Name']):
+            nm_s = str(nm)
+            if nm_s in placed:
+                continue
+            placed.add(nm_s)
+            keep.append(i)
+            if nm in table.meta:
+                other_meta[nm] = table.meta[nm]
+        if keep:
+            part = table[keep]
+            # Avoid vstack merging multi-thousand-key imaging metas from each piece.
+            part.meta = {}
+            pieces.append(part)
+    if not pieces:
+        return new_sndata
+    # ``Table.copy()`` deep-copies ``.meta``. With thousands of HST/JWST/Euclid
+    # product tables that alone takes tens of seconds. Slice the rows instead.
+    if len(other):
+        base = other[list(range(len(other)))]
+    else:
+        base = other[:0].copy()
+    base.meta = {}
+    merged = vstack([base, *pieces], metadata_conflicts='silent')
+    merged.meta = other_meta
+    new_sndata[other_key] = merged
+    return new_sndata
 
 def get_hst(row, table=None):
     data = check_dict(table.meta, [row['Name'],'hst','data'])
@@ -1596,45 +2656,40 @@ def get_hst(row, table=None):
 
     return('0.00')
 
+def _mission_exposure_total(row, table, mission, before_discovery):
+    """Sum cached exposure time before or after discovery without building Time arrays."""
+    block = check_dict(table.meta, [row['Name'], mission])
+    if isinstance(block, dict):
+        key = "preexplosion_seconds" if before_discovery else "postexplosion_seconds"
+        if key in block and is_number(block[key]):
+            return ('%10.2f' % float(block[key])).strip()
+    data = check_dict(table.meta, [row['Name'], mission, 'data'])
+    if not data or 'start_time' not in getattr(data, 'colnames', ()):
+        return '0.00'
+    discovery_mjd = _discovery_mjd(row)
+    if discovery_mjd is None:
+        return '0.00'
+    try:
+        start = np.asarray(data['start_time'], dtype=float)
+        exptime = np.asarray(data['exptime'], dtype=float)
+    except (TypeError, ValueError):
+        return '0.00'
+    ok = np.isfinite(start) & np.isfinite(exptime) & (exptime > 0)
+    if before_discovery:
+        ok &= start < discovery_mjd
+    else:
+        ok &= start > discovery_mjd
+    total = float(np.sum(exptime[ok])) if np.any(ok) else 0.0
+    if not is_number(total):
+        return '0.00'
+    return ('%10.2f' % total).strip()
+
+
 def get_hst_pre(row, table=None):
-    data = check_dict(table.meta, [row['Name'],'hst','data'])
-    if data:
-        if 'start_time' in data.keys():
-            try:
-                disc_time = Time(row['Discovery Date'])
-                mask = Time(data['start_time'], format='mjd')<disc_time
-                data = data[mask]
-
-                exptime = np.sum(data['exptime'].data)
-                if not is_number(exptime):
-                    return('0.00')
-                exptime = '%10.2f'%exptime
-                exptime = exptime.strip()
-                return(exptime)
-            except:
-                pass
-
-    return('0.00')
+    return _mission_exposure_total(row, table, 'hst', before_discovery=True)
 
 def get_hst_post(row, table=None):
-    data = check_dict(table.meta, [row['Name'],'hst','data'])
-    if data:
-        if 'start_time' in data.keys():
-            try:
-                disc_time = Time(row['Discovery Date'])
-                mask = Time(data['start_time'], format='mjd')>disc_time
-                data = data[mask]
-
-                exptime = np.sum(data['exptime'].data)
-                if not is_number(exptime):
-                    return('0.00')
-                exptime = '%10.2f'%exptime
-                exptime = exptime.strip()
-                return(exptime)
-            except:
-                pass
-
-    return('0.00')
+    return _mission_exposure_total(row, table, 'hst', before_discovery=False)
 
 def get_jwst(row, table=None):
     data = check_dict(table.meta, [row['Name'],'jwst','data'])
@@ -1649,44 +2704,22 @@ def get_jwst(row, table=None):
     return('0.00')
 
 def get_jwst_pre(row, table=None):
-    data = check_dict(table.meta, [row['Name'],'jwst','data'])
-    if data:
-        if 'start_time' in data.keys():
-            try:
-                disc_time = Time(row['Discovery Date'])
-                mask = Time(data['start_time'], format='mjd')<disc_time
-                data = data[mask]
-
-                exptime = np.sum(data['exptime'].data)
-                if not is_number(exptime):
-                    return('0.00')
-                exptime = '%10.2f'%exptime
-                exptime = exptime.strip()
-                return(exptime)
-            except:
-                pass
-
-    return('0.00')
+    return _mission_exposure_total(row, table, 'jwst', before_discovery=True)
 
 def get_jwst_post(row, table=None):
-    data = check_dict(table.meta, [row['Name'],'jwst','data'])
-    if data:
-        if 'start_time' in data.keys():
-            try:
-                disc_time = Time(row['Discovery Date'])
-                mask = Time(data['start_time'], format='mjd')>disc_time
-                data = data[mask]
+    return _mission_exposure_total(row, table, 'jwst', before_discovery=False)
 
-                exptime = np.sum(data['exptime'].data)
-                if not is_number(exptime):
-                    return('0.00')
-                exptime = '%10.2f'%exptime
-                exptime = exptime.strip()
-                return(exptime)
-            except:
-                pass
+def get_roman_pre(row, table=None):
+    return _mission_exposure_total(row, table, 'roman', before_discovery=True)
 
-    return('0.00')
+def get_roman_post(row, table=None):
+    return _mission_exposure_total(row, table, 'roman', before_discovery=False)
+
+def get_euclid_pre(row, table=None):
+    return _mission_exposure_total(row, table, 'euclid', before_discovery=True)
+
+def get_euclid_post(row, table=None):
+    return _mission_exposure_total(row, table, 'euclid', before_discovery=False)
 
 get_data = {'OSC': get_osc,
             'TNS': get_tns,
@@ -1699,6 +2732,10 @@ get_data = {'OSC': get_osc,
             'HST (post-explosion)': get_hst_post,
             'JWST (pre-explosion)': get_jwst_pre,
             'JWST (post-explosion)': get_jwst_post,
+            'Roman (pre-explosion)': get_roman_pre,
+            'Roman (post-explosion)': get_roman_post,
+            'Euclid (pre-explosion)': get_euclid_pre,
+            'Euclid (post-explosion)': get_euclid_post,
             'NED': get_host_url,
             'Distance Method': get_distance_method,
             'Ref. (Distance)': get_distance_ref,

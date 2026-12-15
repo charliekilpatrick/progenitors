@@ -19,5 +19,5 @@ dependencies:
   - pip
   - pip:
     - google-api-python-client
-    - google-auth-oauthlib
+    - google-auth
     - google-auth-httplib2

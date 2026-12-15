@@ -53,6 +53,54 @@ def test_load_save_metadata_roundtrip(tmp_path):
     assert loaded["Type Ia"].meta.get("SN1", {}).get("test") == 1
 
 
+def test_slim_object_tables_roundtrip_and_distance_hydrate():
+    from astropy.table import Table, MaskedColumn
+    import numpy as np
+    from progenitors.sheets.sheetproc import (
+        ensure_astropy_table,
+        meta_has_fat_object_tables,
+        meta_needs_slim_rewrite,
+        slim_object_tables_in_meta,
+        table_to_slim_columns,
+    )
+
+    dist = Table(
+        {
+            "(m-M)": [30.0, 31.0],
+            "err(m-M)": MaskedColumn([0.1, np.nan], mask=[False, True]),
+            "D(Mpc)": [10.0, 12.0],
+            "Method": ["Cepheids", "TF"],
+            "REFCODE": ["2010ApJ...717..603V", "2011ApJ...1.1A"],
+            "Notes": ["a", "b"],
+        }
+    )
+    meta = {
+        "SN1": {
+            "distance": {"table": dist},
+            "ned": {"name": "NGC1", "redshift_data": Table({"z": [0.01]})},
+            "osc": {"photometry": Table({"time": [1.0], "band": ["V"], "magnitude": [12.0], "e_magnitude": [0.1]})},
+        }
+    }
+    assert meta_has_fat_object_tables(meta)
+    assert meta_needs_slim_rewrite(meta)
+    assert slim_object_tables_in_meta(meta) == 1
+    assert not meta_has_fat_object_tables(meta)
+    assert "redshift_data" not in meta["SN1"]["ned"]
+    slim = meta["SN1"]["distance"]["table"]
+    assert slim["_fmt"] == "cols"
+    assert slim["columns"]["Method"] == ["Cepheids", "TF"]
+    assert slim["columns"]["err(m-M)"][1] is None
+
+    hydrated = ensure_astropy_table(slim)
+    assert len(hydrated) == 2
+    assert list(hydrated["Method"]) == ["Cepheids", "TF"]
+    # Masked numeric columns must support comparisons used by get_best_distance.
+    assert list((hydrated["err(m-M)"] > 0).filled(False)) == [True, False]
+    # Round-trip encode again is stable.
+    again = table_to_slim_columns(hydrated)
+    assert again["columns"]["REFCODE"][0].startswith("2010")
+
+
 def test_load_metadata_recover_from_backup_when_main_corrupt(tmp_path, monkeypatch):
     """Corrupt primary .pkl.zst should fall back to backup/*.backup.pkl.zst."""
     from astropy.table import Table
@@ -143,3 +191,169 @@ def test_atomic_pickle_dump_keeps_existing_on_failure(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError):
         sp._atomic_pickle_dump({"x": 1}, str(path))
     assert path.read_bytes() == b"KEEP_ME"
+
+
+def test_download_progenitor_data_reads_public_csv(monkeypatch):
+    """Downloads keep real tab titles and do not send Google credentials."""
+    from progenitors.sheets.sheetproc import download_progenitor_data
+
+    html = """
+    items.push({name: "Type Ib\\/c", pageUrl: "https://example/sheet?gid=5", gid: "5",initialSheet: ("5" == gid)});
+    items.push({name: "Type Ia", pageUrl: "https://example/sheet?gid=9", gid: "9",initialSheet: ("9" == gid)});
+    """
+    csv_ibc = "Name,Discovery Date,Redshift\nSN1,2020-01-02,1\n,2020-01-03,0.5\nSN2,2021-05-06,\n"
+    csv_ia = "Column 1,Column 2,Column 3\n"
+
+    class _Response:
+        def __init__(self, text, content_type, status_code=200, url=""):
+            self.text = text
+            self.content = text.encode()
+            self.headers = {"Content-Type": content_type}
+            self.status_code = status_code
+            self.url = url
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                import requests
+                raise requests.HTTPError(
+                    f"{self.status_code} for url: {self.url}", response=self
+                )
+
+    def fake_get(url, timeout=60, headers=None):
+        assert "sheet-id" in url
+        assert headers and headers.get("User-Agent")
+        if url.endswith("/htmlview"):
+            assert timeout == 60
+            return _Response(html, "text/html")
+        assert "format=csv" in url
+        assert timeout == 180
+        if "gid=5" in url:
+            return _Response(csv_ibc, "text/csv; charset=utf-8")
+        if "gid=9" in url:
+            return _Response(csv_ia, "text/csv; charset=utf-8")
+        raise AssertionError(url)
+
+    monkeypatch.setattr("progenitors.sheets.sheetproc.requests.get", fake_get)
+    data = download_progenitor_data("sheet-id")
+    assert list(data["Type Ib/c"]["Name"]) == ["SN1", "SN2"]
+    assert list(data["Type Ib/c"]["Discovery Date"]) == ["2020-01-02", "2021-05-06"]
+    assert list(data["Type Ib/c"]["Redshift"]) == ["1", ""]
+    assert data["Type Ib/c"].meta["name"] == "Type Ib/c"
+    assert len(data["Type Ia"]) == 0
+    assert "Name" in data["Type Ia"].colnames
+    assert "Classification" in data["Type Ia"].colnames
+
+
+def test_download_progenitor_data_retries_export_400(monkeypatch):
+    from progenitors.sheets.sheetproc import download_progenitor_data
+
+    html = 'items.push({name: "Type Ia", pageUrl: "https://example/sheet?gid=9", gid: "9"});'
+    calls = {"csv": 0}
+
+    class _Response:
+        def __init__(self, text, content_type, status_code, url):
+            self.text = text
+            self.content = text.encode()
+            self.headers = {"Content-Type": content_type}
+            self.status_code = status_code
+            self.url = url
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                import requests
+                raise requests.HTTPError(str(self.status_code), response=self)
+
+    def fake_get(url, timeout=60, headers=None):
+        if url.endswith("/htmlview"):
+            return _Response(html, "text/html", 200, url)
+        calls["csv"] += 1
+        if calls["csv"] == 1:
+            return _Response("Bad Request", "text/html", 400, "https://doc.googleusercontent.com/export/*/sheet")
+        return _Response("Name,Classification\nSN2026a,SN Ia\n", "text/csv", 200, url)
+
+    monkeypatch.setattr("progenitors.sheets.sheetproc.requests.get", fake_get)
+    monkeypatch.setattr("progenitors.sheets.sheetproc.time.sleep", lambda _delay: None)
+    data = download_progenitor_data("sheet-id")
+    assert calls["csv"] == 2
+    assert list(data["Type Ia"]["Name"]) == ["SN2026a"]
+
+
+def test_download_falls_back_to_sheets_api(monkeypatch, tmp_path):
+    import requests
+
+    from progenitors.sheets import sheetproc
+
+    key = tmp_path / "service-account.json"
+    key.write_text("{}")
+    monkeypatch.setenv("PROGENITORS_SERVICE_ACCOUNT_JSON", str(key))
+
+    def _fail(*_args, **_kwargs):
+        raise requests.HTTPError("400 Client Error")
+
+    monkeypatch.setattr(sheetproc, "_public_get", _fail)
+
+    def _read(request_fn, **_kwargs):
+        return request_fn()
+
+    class _Values:
+        def get(self, spreadsheetId, range, valueRenderOption):
+            assert range == "'Type Ia'"
+            return type("Req", (), {"execute": lambda self: {
+                "values": [["Name", "Classification"], ["SN2026a", "SN Ia"]]
+            }})()
+
+    class _Spreadsheets:
+        def get(self, spreadsheetId):
+            assert spreadsheetId == "sheet-id"
+            return type("Req", (), {"execute": lambda self: {
+                "sheets": [{"properties": {"title": "Type Ia"}}]
+            }})()
+
+        def values(self):
+            return _Values()
+
+    monkeypatch.setattr(sheetproc, "_sheets_api", lambda: _Spreadsheets())
+    monkeypatch.setattr(sheetproc, "_execute_sheets_read", _read)
+    data = sheetproc.download_progenitor_data("sheet-id")
+    assert list(data["Type Ia"]["Name"]) == ["SN2026a"]
+
+
+def test_download_progenitor_data_rejects_unlisted_sheet(monkeypatch):
+    from progenitors.sheets.sheetproc import download_progenitor_data
+
+    monkeypatch.delenv("PROGENITORS_SERVICE_ACCOUNT_JSON", raising=False)
+
+    class _Response:
+        text = "<html>login</html>"
+        content = b"<html>login</html>"
+        headers = {"Content-Type": "text/html"}
+        status_code = 200
+        url = "https://docs.google.com/spreadsheets/d/sheet-id/htmlview"
+
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr(
+        "progenitors.sheets.sheetproc.requests.get",
+        lambda *args, **kwargs: _Response(),
+    )
+    with pytest.raises(RuntimeError, match="list spreadsheet tabs"):
+        download_progenitor_data("sheet-id")
+
+
+def test_sheets_api_rejects_oauth_client_secret(tmp_path, monkeypatch):
+    from progenitors.sheets.sheetproc import _sheets_api
+
+    key = tmp_path / "client_secret.json"
+    key.write_text('{"web": {"client_id": "x", "client_secret": "y"}}')
+    monkeypatch.setenv("PROGENITORS_SERVICE_ACCOUNT_JSON", str(key))
+    with pytest.raises(ValueError, match="OAuth client secret"):
+        _sheets_api()
+
+
+def test_sheets_api_requires_service_account_file(monkeypatch):
+    from progenitors.sheets.sheetproc import _sheets_api
+
+    monkeypatch.delenv("PROGENITORS_SERVICE_ACCOUNT_JSON", raising=False)
+    with pytest.raises(FileNotFoundError, match="PROGENITORS_SERVICE_ACCOUNT_JSON"):
+        _sheets_api()

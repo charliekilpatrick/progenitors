@@ -11,6 +11,8 @@ from numpy.random import rand
 import copy
 
 from scipy import integrate
+if not hasattr(integrate, "simps"):
+    integrate.simps = integrate.simpson
 
 import matplotlib
 import matplotlib.pyplot as plt
@@ -413,7 +415,7 @@ class sed_plot(object):
                 bbwave = bbwave[idx]
                 bbsflux = bbsflux[idx]
 
-                bbflux = np.abs(integrate.simps(bbwave, bbsflux))
+                bbflux = np.abs(integrate.simps(bbwave, x=bbsflux))
 
                 distcm = self.fit.distance[0]*3.086e+24
                 lum = np.abs(4*np.pi*(distcm)**2*bbflux)

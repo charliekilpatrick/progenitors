@@ -23,6 +23,7 @@ import os
 EXAMPLE_VARS = {
     "PROGENITORS_SHEET": "your-google-sheet-id",
     "PROGENITORS_SHEET_TEST": "your-test-sheet-id",
+    "PROGENITORS_SERVICE_ACCOUNT_JSON": "/path/to/service-account.json",
     "YSE_USER": "your-yse-username",
     "YSE_PASSWORD": "your-yse-password",
     "TNS_API_KEY": "your-tns-api-key",

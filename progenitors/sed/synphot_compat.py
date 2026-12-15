@@ -23,12 +23,12 @@ except ImportError:
     _HAS_STSYN = False
 
 
-def setref(area=None):
+def setref(area=None, **kwargs):
     """
     No-op for compatibility with legacy code.
 
     synphot passes area to countrate() when needed; not used for magnitude
-    calculations.
+    calculations. Extra kwargs (e.g. waveset) are accepted and ignored.
 
     Parameters
     ----------
@@ -73,8 +73,11 @@ class _SpectrumWrapper:
 
     @property
     def flux(self):
+        # Legacy pysynphot .flux was typically in the last convert() unit;
+        # default to FLAM for luminosity integrals and SED math.
         if self._flux is None:
-            f = self._sp(self._sp.waveset)
+            wave = self._sp.waveset
+            f = self._sp(wave, flux_unit=u.erg / u.s / u.cm**2 / u.AA)
             self._flux = np.asarray(f.value if hasattr(f, 'value') else f)
         return self._flux
 
@@ -161,8 +164,8 @@ def ArraySpectrum(wave, flux, waveunits='angstrom', fluxunits='flam', name=''):
     elif fluxunits == 'fnu':
         flux_u = flux * (u.erg / u.s / u.cm**2 / u.Hz)
     elif fluxunits == 'count' or fluxunits == 'counts':
-        # Dimensionless (e.g. extinction curve) or PHOTLAM
-        flux_u = flux * u.dimensionless_unscaled
+        # Relative weighting curves (e.g. dust kappa); treat as PHOTLAM
+        flux_u = flux * synphot_units.PHOTLAM
     else:
         flux_u = flux * u.Unit(fluxunits)
     sp = SourceSpectrum(Empirical1D, points=wave_u, lookup_table=flux_u)
@@ -195,7 +198,10 @@ def _unwrap_spectrum(sp):
 
 def _taper_bp(bp):
     if hasattr(bp, 'taper'):
-        return bp.taper()
+        try:
+            return bp.taper()
+        except NotImplementedError:
+            return bp
     return bp
 
 
@@ -233,7 +239,12 @@ def Observation(spectrum, bandpass, binset=None, force='taper', **kwargs):
     """
     sp = _unwrap_spectrum(spectrum)
     bp = _taper_bp(bandpass) if force == 'taper' else bandpass
-    obs = SynphotObservation(sp, bp, binset=binset)
+    # synphot requires explicit force when spectrum/bandpass only partially overlap
+    force_arg = force if force in ('taper', 'extrap') else 'taper'
+    try:
+        obs = SynphotObservation(sp, bp, binset=binset, force=force_arg)
+    except Exception:
+        obs = SynphotObservation(sp, bp, binset=binset, force='extrap')
     return _ObservationWrapper(obs)
 
 

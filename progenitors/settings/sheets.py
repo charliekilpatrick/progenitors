@@ -19,6 +19,10 @@ SHEET_COLUMNS = [
     "HST (post-explosion)",
     "JWST (pre-explosion)",
     "JWST (post-explosion)",
+    "Roman (pre-explosion)",
+    "Roman (post-explosion)",
+    "Euclid (pre-explosion)",
+    "Euclid (post-explosion)",
     "Spectrum",
     "Distance",
     "Distance Method",
@@ -29,5 +33,5 @@ SHEET_COLUMNS = [
     "Post-Explosion",
 ]
 
-# OAuth scope for Google Sheets API
+# Sheets API scope for the upload service account. Reads use the public CSV export.
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]

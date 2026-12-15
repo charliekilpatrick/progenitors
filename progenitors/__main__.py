@@ -10,7 +10,6 @@ from ._version import __version__
 from .pipeline import main as pipeline_main
 from . import options
 from .pipeline_logging import setup_pipeline_logging
-from .sheets import sheetproc
 from .env_config import validate_env
 from .settings.pipeline import DEFAULT_METADATA, DEFAULT_FEATURES
 
@@ -30,6 +29,7 @@ def main():
 
     # Require auth env vars up front; exit with clear message if missing
     features = list(DEFAULT_FEATURES)
+    features.append("sheets_write")
     if args.alert:
         features.append('email')
     if 'tns' in metadata:
@@ -38,7 +38,7 @@ def main():
         features.append('tns')
     if 'ads' in metadata:
         features.append('ads')
-    validate_env(features, credentials_path=sheetproc.params['credentials'])
+    validate_env(features)
 
     command = ' '.join(sys.argv)
     pipeline_main(

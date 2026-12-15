@@ -14,13 +14,15 @@ DEFAULT_METADATA = (
     "yse",
     "ads",
     "hst",
+    "euclid",
+    "roman",
 )
 
 # Features required at startup when no --metadata override (Sheets + YSE always)
 DEFAULT_FEATURES = ["sheets", "yse"]
 
-# With --update-classification and --alert: email only for transients that land on
-# these tabs and were not on that tab in meta['curr_table'] (new to the science bin).
+# With --update-classification and --alert: email only for transients on these
+# tabs that pass the progenitor cut and are not yet in the local alert ledger.
 ALERT_RECLASSIFICATION_SHEET_KEYS = (
     "Type Ia",
     "Type Ib/c",
@@ -30,7 +32,9 @@ ALERT_RECLASSIFICATION_SHEET_KEYS = (
 )
 
 # Metadata keys to keep when trimming (do_trim_metadata); others are removed if not in table
-TRIM_METADATA_KEEP_KEYS = ("all_sndata", "curr_table", "mask", "jwst", "hst")
+TRIM_METADATA_KEEP_KEYS = (
+    "all_sndata", "curr_table", "mask", "jwst", "hst", "euclid", "roman",
+)
 
 # Default YSE SQL query id when not overridden by --yse-sql-query
 DEFAULT_YSE_SQL_QUERY = "160"

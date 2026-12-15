@@ -9,6 +9,10 @@ ENV_BY_FEATURE = {
     "sheets": [
         "PROGENITORS_SHEET",
     ],
+    # Uploads only. Reads of a link-shared sheet need no Google credential.
+    "sheets_write": [
+        "PROGENITORS_SERVICE_ACCOUNT_JSON",
+    ],
     "yse": [
         "YSE_USER",
         "YSE_PASSWORD",
@@ -30,8 +34,9 @@ ENV_BY_FEATURE = {
 
 # Human-readable descriptions for missing-variable error messages
 ENV_DESCRIPTIONS = {
-    "PROGENITORS_SHEET": "Google Sheet ID for progenitor data",
+    "PROGENITORS_SHEET": "Google Sheet ID for progenitor data (link-shared; read via public CSV export)",
     "PROGENITORS_SHEET_TEST": "Optional test Google Sheet ID",
+    "PROGENITORS_SERVICE_ACCOUNT_JSON": "Path to a Google service-account JSON key; share the sheet with that account as Editor (uploads only)",
     "YSE_USER": "YSE-PZ portal username",
     "YSE_PASSWORD": "YSE-PZ portal password",
     "TNS_API_KEY": "TNS API key",

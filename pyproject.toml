@@ -17,7 +17,7 @@ dependencies = [
     "astroquery",
     "dustmaps",
     "google-api-python-client",
-    "google-auth-oauthlib",
+    "google-auth",
     "google-auth-httplib2",
     "synphot>=1.6",
 ]

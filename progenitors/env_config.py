@@ -25,14 +25,15 @@ def get_env(key, default=""):
     return os.environ.get(key, default)
 
 
-def validate_env(features, credentials_path=None):
+def validate_env(features):
     """
     Check that all environment variables required for the given features are set.
 
     Args:
-        features: Iterable of feature names (e.g. 'sheets', 'yse', 'tns', 'ads', 'email').
-        credentials_path: For feature 'sheets', path to credentials.json. If provided
-            and file does not exist, validation fails.
+        features: Iterable of feature names (e.g. 'sheets', 'sheets_write', 'yse',
+            'tns', 'ads', 'email'). ``sheets`` is the spreadsheet id used for the
+            public CSV download. ``sheets_write`` is the service-account key used
+            only when uploading.
 
     Exits with code 1 and prints missing variables if any are missing or empty.
     """
@@ -58,11 +59,13 @@ def validate_env(features, credentials_path=None):
         logger.error("%s", "\n".join(lines))
         sys.exit(1)
 
-    if "sheets" in features and credentials_path and not os.path.isfile(credentials_path):
-        logger.error(
-            "Google Sheets credentials file not found: %s. "
-            "Download from Google Cloud Console and place at repo root, or set "
-            "PROGENITORS_CREDENTIALS_PATH.",
-            credentials_path,
-        )
-        sys.exit(1)
+    if "sheets_write" in features:
+        key_path = (get_env("PROGENITORS_SERVICE_ACCOUNT_JSON") or "").strip()
+        if key_path and not os.path.isfile(key_path):
+            logger.error(
+                "Google Sheets service-account key not found: %s. "
+                "Create a service account with the Sheets API enabled, download "
+                "its JSON key, and share the spreadsheet with that account as Editor.",
+                key_path,
+            )
+            sys.exit(1)

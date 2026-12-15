@@ -15,6 +15,43 @@ from astropy.coordinates import SkyCoord
 from astropy.table import vstack, Column, Table
 
 from scipy import integrate, interpolate
+if not hasattr(integrate, "simps"):
+    integrate.simps = integrate.simpson
+
+def _compat_interp2d(x, y, z, kind='linear', copy=True, bounds_error=False, fill_value=None):
+    """Minimal SciPy<1.14 interp2d stand-in via RectBivariateSpline."""
+    from scipy.interpolate import RectBivariateSpline
+    kx = ky = {'linear': 1, 'cubic': 3, 'quintic': 5}.get(kind, 1)
+    # z shape is (len(y), len(x)) for classic interp2d
+    z = np.asarray(z, dtype=float)
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    # ensure strictly increasing for RectBivariateSpline
+    if x[0] > x[-1]:
+        x = x[::-1]
+        z = z[:, ::-1]
+    if y[0] > y[-1]:
+        y = y[::-1]
+        z = z[::-1, :]
+    spline = RectBivariateSpline(y, x, z, kx=kx, ky=ky)
+
+    def _call(xi, yi, dx=0, dy=0):
+        xi_arr = np.atleast_1d(np.asarray(xi, dtype=float))
+        yi_arr = np.atleast_1d(np.asarray(yi, dtype=float))
+        # classic interp2d: if one is scalar and other array, return 1d
+        out = spline(yi_arr, xi_arr, grid=True)
+        if np.ndim(yi) == 0 and np.ndim(xi) == 1:
+            return out.ravel()
+        if np.ndim(xi) == 0 and np.ndim(yi) == 1:
+            return out.ravel()
+        if np.ndim(xi) == 0 and np.ndim(yi) == 0:
+            return float(np.asarray(out).ravel()[0])
+        return out
+    return _call
+
+if not hasattr(interpolate, 'interp2d') or True:
+    interpolate.interp2d = _compat_interp2d
+
 
 import emcee
 try:
@@ -514,7 +551,7 @@ class sed_fitter(object):
         # Apply error floor to non 0.0 magerr values
         if self.options and self.options.magerr_floor>0.0:
             err_floor = self.options.magerr_floor
-            for i,row in self.phottable:
+            for i,row in enumerate(self.phottable):
                 magerr=row['mag_err']
                 if magerr>0.0:
                     self.phottable['mag_err'][i] = np.sqrt(magerr**2+err_floor**2)
@@ -657,7 +694,7 @@ class sed_fitter(object):
             sp0.convert('flam')
 
             # Normalize the spectrum so it integrates to 1 over range
-            scale = 1./integrate.simps(sp0.flux, sp0.wave)
+            scale = 1./integrate.simps(sp0.flux, x=sp0.wave)
             sp0 = sp0 * scale * constants.PICKLES_CONST
 
             spectra.append(sp0)

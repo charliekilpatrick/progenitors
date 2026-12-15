@@ -27,6 +27,7 @@ def test_env_by_feature():
     from progenitors.env_config import ENV_BY_FEATURE
     assert "sheets" in ENV_BY_FEATURE
     assert "PROGENITORS_SHEET" in ENV_BY_FEATURE["sheets"]
+    assert "PROGENITORS_SERVICE_ACCOUNT_JSON" in ENV_BY_FEATURE["sheets_write"]
     assert "yse" in ENV_BY_FEATURE
     assert "tns" in ENV_BY_FEATURE
     assert "ads" in ENV_BY_FEATURE
@@ -45,13 +46,30 @@ def test_validate_env_missing_exits(caplog, monkeypatch):
     assert "Missing" in blob or "required" in blob.lower()
 
 
-def test_validate_env_sheets_ok_when_set(tmp_path, monkeypatch):
+def test_validate_env_sheets_ok_when_set(monkeypatch):
     from progenitors.env_config import validate_env
-    cred = tmp_path / "credentials.json"
-    cred.write_text("{}")
     monkeypatch.setenv("PROGENITORS_SHEET", "test-sheet-id")
-    # Should not exit when sheet id is set and credentials path exists
-    validate_env(["sheets"], credentials_path=str(cred))
+    validate_env(["sheets"])
+
+
+def test_validate_env_sheets_write_missing_file(tmp_path, monkeypatch, caplog):
+    from progenitors.env_config import validate_env
+
+    missing = tmp_path / "no-such-key.json"
+    monkeypatch.setenv("PROGENITORS_SERVICE_ACCOUNT_JSON", str(missing))
+    with caplog.at_level(logging.ERROR, logger="progenitors.env_config"):
+        with pytest.raises(SystemExit):
+            validate_env(["sheets_write"])
+    assert "service-account" in caplog.text
+
+
+def test_validate_env_sheets_write_ok(tmp_path, monkeypatch):
+    from progenitors.env_config import validate_env
+
+    key = tmp_path / "service-account.json"
+    key.write_text("{}")
+    monkeypatch.setenv("PROGENITORS_SERVICE_ACCOUNT_JSON", str(key))
+    validate_env(["sheets_write"])
 
 
 def test_validate_env_empty_features():

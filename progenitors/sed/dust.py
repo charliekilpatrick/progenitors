@@ -8,7 +8,45 @@ are read from data/dust/ (wavelength, opacity, RSG grids).
 from astropy.io import ascii
 import numpy as np
 from scipy import interpolate
-from scipy.integrate import simps
+
+def _compat_interp2d(x, y, z, kind='linear', copy=True, bounds_error=False, fill_value=None):
+    """Minimal SciPy<1.14 interp2d stand-in via RectBivariateSpline."""
+    from scipy.interpolate import RectBivariateSpline
+    kx = ky = {'linear': 1, 'cubic': 3, 'quintic': 5}.get(kind, 1)
+    # z shape is (len(y), len(x)) for classic interp2d
+    z = np.asarray(z, dtype=float)
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    # ensure strictly increasing for RectBivariateSpline
+    if x[0] > x[-1]:
+        x = x[::-1]
+        z = z[:, ::-1]
+    if y[0] > y[-1]:
+        y = y[::-1]
+        z = z[::-1, :]
+    spline = RectBivariateSpline(y, x, z, kx=kx, ky=ky)
+
+    def _call(xi, yi, dx=0, dy=0):
+        xi_arr = np.atleast_1d(np.asarray(xi, dtype=float))
+        yi_arr = np.atleast_1d(np.asarray(yi, dtype=float))
+        # classic interp2d: if one is scalar and other array, return 1d
+        out = spline(yi_arr, xi_arr, grid=True)
+        if np.ndim(yi) == 0 and np.ndim(xi) == 1:
+            return out.ravel()
+        if np.ndim(xi) == 0 and np.ndim(yi) == 1:
+            return out.ravel()
+        if np.ndim(xi) == 0 and np.ndim(yi) == 0:
+            return float(np.asarray(out).ravel()[0])
+        return out
+    return _call
+
+if not hasattr(interpolate, 'interp2d') or True:
+    interpolate.interp2d = _compat_interp2d
+
+try:
+    from scipy.integrate import simps
+except ImportError:
+    from scipy.integrate import simpson as simps
 from . import synphot_compat as S
 import os
 import sys
@@ -60,13 +98,13 @@ rsg_10 = interpolate.interp2d(wavelength, temp, data10)
 
 # kappa_V, the opacity in V-band calculated from dust01_trans.dat
 bp = S.ObsBandpass('johnson,V')
-sp1 = S.ArraySpectrum(wavelength, kappa, 
-    fluxunits='counts', waveunits='angstrom')
-sp2 = S.ArraySpectrum(wavelength, np.array([1.0]*len(wavelength)), 
-    fluxunits='counts', waveunits='angstrom')
-obs1 = S.Observation(sp1, bp, binset=wavelength)
-obs2 = S.Observation(sp2, bp, binset=wavelength)
-kappa_V=obs1.effstim('counts')/obs2.effstim('counts')
+_bp_wave = np.asarray(bp.waveset.value if hasattr(bp.waveset, 'value') else bp.waveset, dtype=float)
+_bp_thru = np.asarray(bp(_bp_wave), dtype=float)
+_mask = np.isfinite(_bp_thru) & (_bp_thru > 0) & np.isfinite(_bp_wave)
+_bp_wave, _bp_thru = _bp_wave[_mask], _bp_thru[_mask]
+_kappa_on_bp = np.interp(_bp_wave, wavelength, kappa, left=0.0, right=0.0)
+kappa_V = float(np.trapz(_kappa_on_bp * _bp_thru, _bp_wave) /
+                np.trapz(_bp_thru, _bp_wave))
 
 # Normalize kappa for calculation below so we can derive correct luminosity
 kappa = kappa/np.max(kappa)
@@ -142,6 +180,9 @@ def get_avs10(x, p):
 
 def get_dust(x, p, model='g2'):
     """Dust opacity curve A(lambda). `x` wavelength (Angstrom), `p` tau_V (scalar for g2, else array). `model`: g2, s2, g10, s10."""
+    # Non-g2 analytic curves historically indexed p[0]; accept scalar tau_V too.
+    if model != 'g2' and np.ndim(p) == 0:
+        p = np.array([float(p)])
     if model=='g2': dust = get_avg2(x, p)
     elif model=='s2': dust = get_avs2(x, p)
     elif model=='g10': dust = get_avg10(x, p)
@@ -158,7 +199,7 @@ def get_rsg(scale, temp, model='10'):
     elif model=='0_5': flux=rsg_0_5(wavelength, temp)
     elif model=='00': flux=rsg_00(wavelength, temp)
 
-    normalize = simps(flux, wavelength)
+    normalize = simps(flux, x=wavelength)
     # Renormalize the RSG spectrum so it's in units of erg/s/cm2/angstrom for
     # synphot to interpret
     flux = scale * FLUX_SCALE * flux/normalize
@@ -183,16 +224,16 @@ def get_bb_lum(p, rsg_model='10', dust_model='g2', sptype='all', masked=True):
 
     a_dust = get_dust(w, p[0], model=dust_model)
     obsflux = flux * 10**(-0.4*a_dust)
-    bb_scale = simps(flux-obsflux, w)
+    bb_scale = simps(flux-obsflux, x=w)
 
     bb = kappa * (w*1.0e-5)**-5 * 1.0/(np.exp(143843215.0/(w*p[3]))-1.0)
     # We also need to renormalize the bb flux.  The fraction of total luminosity
     # in the bb part of the spectrum is "scale".  So here we can simply multiply
     # by p[1] * FLUX_SCALE
-    normalize_bb = simps(bb, w)
+    normalize_bb = simps(bb, x=w)
     bb = bb_scale * bb / normalize_bb
 
-    return(simps(bb, w)/FLUX_SCALE)
+    return(simps(bb, x=w)/FLUX_SCALE)
 
 def get_ext_bb(p, rsg_model='10', dust_model='g2', sptype='all', masked=True):
     """Star+dust SED: p = [tau_V, Lsol, Teff, Tdust]. Returns ArraySpectrum; sptype: 'all'|'i'|'s'|'b'."""
@@ -212,7 +253,7 @@ def get_ext_bb(p, rsg_model='10', dust_model='g2', sptype='all', masked=True):
 
     a_dust = get_dust(w, p[0], model=dust_model)
     obsflux = flux * 10**(-0.4*a_dust)
-    bb_scale = simps(flux-obsflux, w)
+    bb_scale = simps(flux-obsflux, x=w)
 
     if sptype=='s' or sptype=='star':
         sp = S.ArraySpectrum(w, obsflux, fluxunits='flam')
@@ -222,7 +263,7 @@ def get_ext_bb(p, rsg_model='10', dust_model='g2', sptype='all', masked=True):
     # We also need to renormalize the bb flux.  The fraction of total luminosity
     # in the bb part of the spectrum is "scale".  So here we can simply multiply
     # by p[1] * FLUX_SCALE
-    normalize_bb = simps(bb, w)
+    normalize_bb = simps(bb, x=w)
     bb = bb_scale * bb / normalize_bb
 
     if sptype=='b' or sptype=='bb' or sptype=='dust' or sptype=='blackbody':
@@ -234,7 +275,7 @@ def get_ext_bb(p, rsg_model='10', dust_model='g2', sptype='all', masked=True):
         mask = sp.flux < 0
 
     if sptype=='all':
-        Lsol = simps(sp.flux, sp.wave)*4*np.pi*(10*3.08568025e18)**2/(3.839e33)
+        Lsol = simps(sp.flux, x=sp.wave)*4*np.pi*(10*3.08568025e18)**2/(3.839e33)
         try:
             assert np.abs((Lsol-p[1])/p[1]) < 3.0e-2
         except AssertionError:
@@ -259,7 +300,7 @@ def get_rv(p, rsg_model='10', dust_model='g2'):
 
     a_dust = get_dust(w, p[0], model=dust_model)
     obsflux = flux * 10**(-0.4*a_dust)
-    bb_scale = simps(flux-obsflux, w)
+    bb_scale = simps(flux-obsflux, x=w)
     return None
 
 def get_new_rsg(p, rsg_model='2', dust_model='sil'):

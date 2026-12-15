@@ -54,9 +54,11 @@ def parse_arguments(usage=''):
         '--alert',
         default=False,
         action='store_true',
-        help='With --update-classification: email when a transient newly appears on '
-             'a core science tab (Type Ia, Ib/c, II-P/II-L, IIn, IIb) and passes the '
-             'progenitor-interest mask.',
+        help='With --update-classification: email when a transient newly passes the '
+             'progenitor cut (real type, pre-explosion HST/JWST/Roman/Euclid imaging, '
+             'z<=0.02, nearby distance) and is not yet in the local alert ledger. '
+             'The message lists pre-explosion HST, JWST, Roman, and Euclid exposures. '
+             'The first run only records the current sample.',
     )
     parser.add_argument('--always-update', default=False, action='store_true',
                         help='Send an email alert if there are new YSE objs.')
@@ -70,7 +72,8 @@ def parse_arguments(usage=''):
                         help='Ensure TNS metadata (object type, classification refs) is '
                              'fetched: adds "tns" to metadata types if not already set.')
     parser.add_argument("--yse-sql-query", default=DEFAULT_YSE_SQL_QUERY, type=str,
-                        help="YSE SQL query to use for grabbing YSE data.")
+                        help="Ignored legacy flag (target ingest uses the TNS public "
+                             "objects cache instead of YSE explorer).")
     parser.add_argument('--trim-metadata', default=False, action='store_true',
                         help='Trim keys from metadata that are not in table.')
     parser.add_argument('--redo-obj', default=None, type=str,

@@ -1,22 +1,29 @@
-"""Google Sheets API integration for progenitor data download/upload.
+"""Google Sheets integration for progenitor data download/upload.
 
-Settings: sheet column names and OAuth scopes in progenitors/settings/sheets.py
+Downloads use the public CSV export and need no Google credential. Uploads use
+a service-account key (``PROGENITORS_SERVICE_ACCOUNT_JSON``). Settings: sheet
+column names and API scopes in progenitors/settings/sheets.py.
 """
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
-from google_auth_oauthlib.flow import InstalledAppFlow
-from google.auth.transport.requests import Request
+from google.oauth2 import service_account
 from astropy.table import Table
+import csv
 import io
+import json
 import logging
+import math
 import os
 import copy
 import pickle
 import random
+import re
+import requests
 import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime
 
 import numpy as np
 import zstandard as zstd
@@ -31,6 +38,12 @@ LEGACY_METADATA_SUFFIX = ".pkl"
 METADATA_BACKUP_SUFFIX = ".backup.pkl.zst"
 LEGACY_BACKUP_SUFFIX = ".backup.pkl"
 _ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+# Product tables (HST/JWST/Euclid/Roman) live under imaging/ so warm sheet loads stay small.
+IMAGING_SUBDIR = "imaging"
+_IMAGING_MISSIONS = ("hst", "jwst", "euclid", "roman")
+_SHEET_META_KEEP = frozenset(
+    {"all_sndata", "curr_table", "mask", "jwst", "hst", "euclid", "roman", "name"}
+)
 
 # Default Sheets API v4 write quota is 60/min per user; pace bursts + retry 429/503.
 _DEFAULT_MIN_WRITE_INTERVAL = float(os.environ.get("PROGENITORS_SHEETS_WRITE_INTERVAL", "1.05"))
@@ -123,12 +136,22 @@ def _execute_sheets_write(request_fn, max_attempts=12, base_delay=2.0):
 # Repo root: from progenitors/sheets/sheetproc.py go up to repo
 _here = os.path.abspath(os.path.dirname(__file__))
 basedir = os.path.dirname(os.path.dirname(_here))
-_credentials = os.environ.get("PROGENITORS_CREDENTIALS_PATH") or os.path.join(basedir, "credentials.json")
+
+# Public exports. The spreadsheet must be shared so anyone with the link can view.
+# htmlview keeps the real tab titles. The xlsx export cannot: Excel sheet names
+# drop "/" (so "Type Ib/c" would become "Type Ibc").
+_HTMLVIEW_URL = "https://docs.google.com/spreadsheets/d/{spreadsheet_id}/htmlview"
+_CSV_EXPORT_URL = "https://docs.google.com/spreadsheets/d/{spreadsheet_id}/export?format=csv&gid={gid}"
+_TAB_RE = re.compile(r'name: "((?:\\.|[^"\\])*)", pageUrl:.*?gid: "(\d+)"')
+_PLACEHOLDER_COLUMN = re.compile(r"Column \d+")
+_HTTP_HEADERS = {"User-Agent": "progenitors"}
+# Google's public CSV export answers 400 on the temporary googleusercontent
+# redirect often enough to fail an otherwise healthy cron. Retry those.
+_PUBLIC_FETCH_ATTEMPTS = 5
+_PUBLIC_RETRY_STATUS = {400, 408, 429, 500, 502, 503, 504}
 
 params = {
     "SHEET": os.environ.get("PROGENITORS_SHEET", ""),
-    "token": os.path.join(basedir, "token.pickle"),
-    "credentials": _credentials,
     "target": basedir,
     "yse": {
         "user": os.environ.get("YSE_USER", ""),
@@ -390,51 +413,240 @@ def _load_metadata_with_fallbacks(key, directory: str, savekey: str):
     return (key, None, errors)
 
 
-def initiate_gsheet(token_file, credentials=None):
-    creds = None
-    if os.path.exists(token_file):
-        with open(token_file, 'rb') as token:
-            creds = pickle.load(token)
-    if not creds or not creds.valid:
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
+def _service_account_path():
+    return os.environ.get("PROGENITORS_SERVICE_ACCOUNT_JSON", "").strip()
+
+
+def _sheets_api():
+    """Sheets API client for uploads. Reads do not use this."""
+    key_path = _service_account_path()
+    if not key_path or not os.path.isfile(key_path):
+        raise FileNotFoundError(
+            "Google Sheets uploads need a service-account JSON key. "
+            "Set PROGENITORS_SERVICE_ACCOUNT_JSON to that file and share the "
+            "spreadsheet with the service-account email as Editor. "
+            f"Path: {key_path or '(unset)'}"
+        )
+    with open(key_path, encoding="utf-8") as handle:
+        key_data = json.load(handle)
+    if isinstance(key_data, dict) and ("web" in key_data or "installed" in key_data):
+        kind = "web" if "web" in key_data else "installed"
+        raise ValueError(
+            "PROGENITORS_SERVICE_ACCOUNT_JSON points at an OAuth client secret "
+            f"({kind} client), not a service-account key. In Google Cloud, open "
+            "the service account, choose Keys → Add key → JSON, and use that "
+            f"file. Path: {key_path}"
+        )
+    if not isinstance(key_data, dict) or key_data.get("type") != "service_account":
+        raise ValueError(
+            "PROGENITORS_SERVICE_ACCOUNT_JSON is not a service-account key "
+            '(expected a JSON object with "type": "service_account"). '
+            f"Path: {key_path}"
+        )
+    creds = service_account.Credentials.from_service_account_info(key_data, scopes=SCOPES)
+    return build('sheets', 'v4', credentials=creds).spreadsheets()
+
+
+def _cell_to_text(value):
+    """Match Sheets API formatted values: strings, blank cells as ''."""
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        if (
+            value.hour == 0
+            and value.minute == 0
+            and value.second == 0
+            and value.microsecond == 0
+        ):
+            return value.strftime("%Y-%m-%d")
+        return value.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(value, date):
+        return value.strftime("%Y-%m-%d")
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    if isinstance(value, float):
+        if math.isfinite(value) and value.is_integer():
+            return str(int(value))
+        return str(value)
+    if isinstance(value, int):
+        return str(value)
+    return str(value)
+
+
+def _row_to_text(row):
+    cells = [_cell_to_text(value) for value in row]
+    while cells and not cells[-1].strip():
+        cells.pop()
+    return cells
+
+
+def _blank_sheet_table():
+    """Zero-row table with the progenitor columns. Used for an empty tab."""
+    return Table(names=list(params['cols']))
+
+
+def _is_placeholder_header(header):
+    """Google's default 'Column 1'… labels on a tab that has never been filled in."""
+    return bool(header) and all(_PLACEHOLDER_COLUMN.fullmatch(cell.strip()) for cell in header)
+
+
+def _decode_tab_name(raw):
+    return raw.replace(r"\/", "/").replace(r"\"", '"')
+
+
+def _public_get(url, timeout, label):
+    """GET a public Sheets export, retrying the transient 400 from its redirect."""
+    last_error = None
+    for attempt in range(_PUBLIC_FETCH_ATTEMPTS):
+        try:
+            response = requests.get(url, timeout=timeout, headers=_HTTP_HEADERS)
+        except requests.RequestException as exc:
+            last_error = exc
+            response = None
         else:
-            flow = InstalledAppFlow.from_client_secrets_file(credentials, SCOPES)
-            creds = flow.run_local_server(port=0)
-        _atomic_pickle_dump(creds, token_file)
-    service = build('sheets', 'v4', credentials=creds)
-    return service.spreadsheets()
+            if response.status_code not in _PUBLIC_RETRY_STATUS:
+                response.raise_for_status()
+                return response
+            snippet = " ".join(response.text[:160].split())
+            last_error = requests.HTTPError(
+                f"{response.status_code} Client Error for url: {response.url} ({snippet})",
+                response=response,
+            )
+        if attempt + 1 == _PUBLIC_FETCH_ATTEMPTS:
+            break
+        delay = min(30.0, 2.0 ** attempt)
+        logger.warning(
+            "sheet fetch %s failed (%s); sleeping %.0fs then retry %d/%d",
+            label,
+            last_error,
+            delay,
+            attempt + 1,
+            _PUBLIC_FETCH_ATTEMPTS,
+        )
+        time.sleep(delay)
+    raise last_error
+
+
+def _public_tabs(spreadsheet_id):
+    url = _HTMLVIEW_URL.format(spreadsheet_id=spreadsheet_id)
+    response = _public_get(url, timeout=60, label="tab list")
+    tabs = [
+        (_decode_tab_name(match.group(1)), match.group(2))
+        for match in _TAB_RE.finditer(response.text)
+    ]
+    if not tabs:
+        raise RuntimeError(
+            "Could not list spreadsheet tabs. Share the sheet so anyone with "
+            "the link can view."
+        )
+    return tabs
+
+
+def _table_from_sheet_rows(name, rows):
+    cleaned = []
+    for row in rows:
+        cells = _row_to_text(row)
+        if any(cell.strip() for cell in cells):
+            cleaned.append(cells)
+    if not cleaned or (_is_placeholder_header(cleaned[0]) and len(cleaned) == 1):
+        table = _blank_sheet_table()
+        table.meta['name'] = name
+        return table
+
+    header = cleaned[0]
+    body = [cells for cells in cleaned[1:] if cells and cells[0].strip()]
+    width = len(header)
+    if not body:
+        table = Table(names=header)
+    else:
+        rectangular = []
+        for cells in body:
+            if len(cells) < width:
+                cells = cells + [""] * (width - len(cells))
+            else:
+                cells = cells[:width]
+            rectangular.append(cells)
+        table = Table(transpose(rectangular), names=header)
+        remove_rows = [i for i, row in enumerate(table) if len(str(row['Name']).strip()) == 0]
+        table.remove_rows(remove_rows)
+    table.meta['name'] = name
+    return table
+
+
+def _quote_sheet_title(name):
+    return "'" + str(name).replace("'", "''") + "'"
+
+
+def _download_public_csv(spreadsheet_id):
+    """Download every tab from the public CSV export. No Google credential."""
+    alldata = {}
+    for name, gid in _public_tabs(spreadsheet_id):
+        url = _CSV_EXPORT_URL.format(spreadsheet_id=spreadsheet_id, gid=gid)
+        response = _public_get(url, timeout=180, label=f"csv {name}")
+        content_type = response.headers.get("Content-Type", "")
+        if "csv" not in content_type and not response.content.startswith(b"Name"):
+            raise RuntimeError(
+                f"Tab {name!r} did not return a CSV file. Share the sheet so "
+                "anyone with the link can view. "
+                f"Content-Type: {content_type or '(missing)'}"
+            )
+        rows = list(csv.reader(io.StringIO(response.text)))
+        alldata[name] = _table_from_sheet_rows(name, rows)
+    logger.info(
+        "spreadsheet %s: %d tab(s) from public csv export",
+        spreadsheet_id,
+        len(alldata),
+    )
+    return alldata
+
+
+def _download_via_sheets_api(spreadsheet_id):
+    """Read every tab with the service account. Used when the public export fails."""
+    sheet = _sheets_api()
+    metadata = _execute_sheets_read(
+        lambda: sheet.get(spreadsheetId=spreadsheet_id).execute()
+    )
+    titles = [
+        item.get("properties", {}).get("title")
+        for item in metadata.get("sheets", [])
+    ]
+    titles = [title for title in titles if title]
+    if not titles:
+        raise RuntimeError(
+            f"Sheets API returned no tabs for spreadsheet {spreadsheet_id}"
+        )
+    alldata = {}
+    for name in titles:
+        quoted = _quote_sheet_title(name)
+        result = _execute_sheets_read(
+            lambda quoted=quoted: sheet.values().get(
+                spreadsheetId=spreadsheet_id,
+                range=quoted,
+                valueRenderOption="FORMATTED_VALUE",
+            ).execute()
+        )
+        alldata[name] = _table_from_sheet_rows(name, result.get("values") or [])
+    logger.info(
+        "spreadsheet %s: %d tab(s) from Sheets API",
+        spreadsheet_id,
+        len(alldata),
+    )
+    return alldata
 
 
 def download_progenitor_data(spreadsheetId):
-    sheet = initiate_gsheet(params['token'], credentials=params['credentials'])
-    response = sheet.get(spreadsheetId=spreadsheetId).execute()
-    if not response or 'sheets' not in response:
-        return {}
-    alldata = {}
-    for subsheet in response['sheets']:
-        name = subsheet['properties']['title']
-        data = sheet.values().get(spreadsheetId=spreadsheetId, range=name).execute()
-        if 'values' in data:
-            header = data['values'][0]
-            bodydata = data['values'][1:]
-            bodydata = [b for b in bodydata if len(b[0].strip()) > 0]
-            tabdata = transpose(bodydata)
-            if len(tabdata) == 0:
-                tabdata = [['']] * len(header)
-            elif len(tabdata) < len(header):
-                for _ in range(len(header) - len(tabdata)):
-                    tabdata.append([' ' * 100] * len(tabdata[0]))
-            table = Table(tabdata, names=header)
-            table.meta['name'] = name
-            remove_rows = [i for i, row in enumerate(table) if len(row['Name'].strip()) == 0]
-            table.remove_rows(remove_rows)
-            alldata[name] = table
-        else:
-            init_data = [['X' * 100] for _ in params['cols']]
-            table = Table(init_data, names=params['cols'])
-            alldata[name] = table
-    return alldata
+    """Download every tab. Public CSV first; Sheets API if that export fails."""
+    try:
+        return _download_public_csv(spreadsheetId)
+    except (requests.RequestException, RuntimeError) as exc:
+        key_path = _service_account_path()
+        if not key_path or not os.path.isfile(key_path):
+            raise
+        logger.warning(
+            "public sheet download failed (%s); reading with the Sheets API",
+            exc,
+        )
+        return _download_via_sheets_api(spreadsheetId)
 
 
 def convert_table_to_lists(table, mask=None):
@@ -462,7 +674,7 @@ def upload_progenitor_data(spreadsheetId, all_tables, mask=False):
     API writes; uploading the full workbook every iteration exceeds the default
     60 writes/minute/user quota.
     """
-    sheet = initiate_gsheet(params['token'])
+    sheet = _sheets_api()
     response = _execute_sheets_read(
         lambda: sheet.get(spreadsheetId=spreadsheetId).execute()
     )
@@ -577,10 +789,320 @@ def load_metadata_from_file(all_data, directory):
     return all_data
 
 
+def imaging_dir(directory):
+    return os.path.join(directory, IMAGING_SUBDIR)
+
+
+def imaging_path(directory, name):
+    safe = re.sub(r"[^\w.\-]+", "_", str(name).strip()) or "unknown"
+    return os.path.join(imaging_dir(directory), safe + METADATA_FILE_SUFFIX)
+
+
+def meta_has_fat_imaging(meta):
+    """True when any object still embeds HST/JWST/Euclid product tables."""
+    if not isinstance(meta, dict):
+        return False
+    for name, block in meta.items():
+        if name in _SHEET_META_KEEP or not isinstance(block, dict):
+            continue
+        for mission in _IMAGING_MISSIONS:
+            mission_block = block.get(mission)
+            if isinstance(mission_block, dict) and mission_block.get("data") is not None:
+                return True
+    return False
+
+
+# Marker for column-oriented tables stored instead of Astropy Table pickles.
+_SLIM_TABLE_FMT = "cols"
+# Legacy NED blobs that are never read by the pipeline (drop on save).
+_NED_DROP_KEYS = frozenset({"redshift_data"})
+
+
+def _is_astropy_table(value):
+    return isinstance(value, Table) or type(value).__name__ == "Table"
+
+
+def _is_slim_table(value):
+    return isinstance(value, dict) and value.get("_fmt") == _SLIM_TABLE_FMT
+
+
+def _cell_to_plain(value):
+    """Convert numpy/astropy scalars to plain Python for fast pickle."""
+    if value is None:
+        return None
+    if isinstance(value, (bytes, bytearray)):
+        return value.decode("utf-8", errors="replace")
+    if isinstance(value, np.generic):
+        if isinstance(value, np.floating):
+            f = float(value)
+            return None if math.isnan(f) else f
+        if isinstance(value, np.integer):
+            return int(value)
+        if isinstance(value, np.bool_):
+            return bool(value)
+        return value.item()
+    if isinstance(value, float) and math.isnan(value):
+        return None
+    return value
+
+
+def table_to_slim_columns(table):
+    """Encode an Astropy Table as plain column lists (fast to pickle/unpickle)."""
+    if table is None:
+        return None
+    if _is_slim_table(table):
+        return table
+    if not _is_astropy_table(table):
+        raise TypeError(f"expected Astropy Table, got {type(table)!r}")
+    columns = {}
+    for colname in table.colnames:
+        col = table[colname]
+        mask = getattr(col, "mask", None)
+        if mask is not None:
+            mask_arr = np.asarray(mask)
+            columns[colname] = [
+                None if (mask_arr[i] if i < len(mask_arr) else False)
+                else _cell_to_plain(col[i])
+                for i in range(len(col))
+            ]
+        else:
+            columns[colname] = [_cell_to_plain(v) for v in col]
+    return {"_fmt": _SLIM_TABLE_FMT, "columns": columns}
+
+
+def _infer_masked_column(name, values):
+    """Build a Column/MaskedColumn from slim plain-Python values (None = masked)."""
+    from astropy.table import Column, MaskedColumn
+
+    n = len(values)
+    if n == 0:
+        return Column([], name=name)
+
+    present = [v for v in values if v is not None]
+    if not present:
+        # All masked; default to float so numeric comparisons keep working.
+        return MaskedColumn(np.zeros(n, dtype=float), mask=np.ones(n, dtype=bool), name=name)
+
+    sample = present[0]
+    mask = np.array([v is None for v in values], dtype=bool)
+
+    if isinstance(sample, bool) and all(isinstance(v, bool) for v in present):
+        data = np.array([False if v is None else bool(v) for v in values], dtype=bool)
+        return MaskedColumn(data, mask=mask, name=name) if mask.any() else Column(data, name=name)
+
+    if isinstance(sample, (int, np.integer)) and all(
+        isinstance(v, (int, np.integer)) and not isinstance(v, bool) for v in present
+    ):
+        data = np.array([0 if v is None else int(v) for v in values], dtype=int)
+        return MaskedColumn(data, mask=mask, name=name) if mask.any() else Column(data, name=name)
+
+    if isinstance(sample, (float, int, np.floating, np.integer)) and all(
+        isinstance(v, (float, int, np.floating, np.integer)) and not isinstance(v, bool)
+        for v in present
+    ):
+        data = np.array([np.nan if v is None else float(v) for v in values], dtype=float)
+        return MaskedColumn(data, mask=mask, name=name) if mask.any() else Column(data, name=name)
+
+    # Strings / mixed → unicode column; masked slots become empty string.
+    data = np.array(["" if v is None else str(v) for v in values], dtype=object)
+    if mask.any():
+        return MaskedColumn(data, mask=mask, name=name)
+    return Column(data, name=name)
+
+
+def slim_columns_to_table(value):
+    """Rebuild an Astropy Table from ``table_to_slim_columns`` output."""
+    if value is None:
+        return None
+    if _is_astropy_table(value):
+        return value
+    if not _is_slim_table(value):
+        raise TypeError(f"expected slim table dict, got {type(value)!r}")
+    columns = value.get("columns") or {}
+    if not columns:
+        return Table()
+    return Table([_infer_masked_column(name, values) for name, values in columns.items()])
+
+
+def ensure_astropy_table(value):
+    """Return an Astropy Table from a live Table or slim column dict."""
+    if value is None:
+        return None
+    if _is_astropy_table(value):
+        return value
+    if _is_slim_table(value):
+        return slim_columns_to_table(value)
+    return value
+
+
+def meta_has_fat_object_tables(meta):
+    """True when object meta still embeds Astropy Tables (slow to unpickle)."""
+    if not isinstance(meta, dict):
+        return False
+    for name, block in meta.items():
+        if name in _SHEET_META_KEEP or not isinstance(block, dict):
+            continue
+        distance = block.get("distance")
+        if isinstance(distance, dict) and _is_astropy_table(distance.get("table")):
+            return True
+        ned = block.get("ned")
+        if isinstance(ned, dict):
+            if any(k in ned for k in _NED_DROP_KEYS):
+                return True
+            if any(_is_astropy_table(v) for v in ned.values()):
+                return True
+        osc = block.get("osc")
+        if isinstance(osc, dict) and _is_astropy_table(osc.get("photometry")):
+            return True
+    return False
+
+
+def meta_needs_slim_rewrite(meta):
+    """True when save should rewrite cache to the fast on-disk shape."""
+    return meta_has_fat_imaging(meta) or meta_has_fat_object_tables(meta)
+
+
+def slim_object_tables_in_meta(meta):
+    """
+    Replace per-object Astropy Tables with column dicts; drop unused NED blobs.
+
+    Mutates ``meta`` in place. Returns the number of object blocks changed.
+    """
+    if not isinstance(meta, dict):
+        return 0
+    n_changed = 0
+    for name, block in meta.items():
+        if name in _SHEET_META_KEEP or not isinstance(block, dict):
+            continue
+        changed = False
+        distance = block.get("distance")
+        if isinstance(distance, dict) and _is_astropy_table(distance.get("table")):
+            distance["table"] = table_to_slim_columns(distance["table"])
+            changed = True
+        ned = block.get("ned")
+        if isinstance(ned, dict):
+            for drop_key in _NED_DROP_KEYS:
+                if drop_key in ned:
+                    ned.pop(drop_key, None)
+                    changed = True
+            for key, val in list(ned.items()):
+                if _is_astropy_table(val):
+                    ned[key] = table_to_slim_columns(val)
+                    changed = True
+        osc = block.get("osc")
+        if isinstance(osc, dict) and _is_astropy_table(osc.get("photometry")):
+            osc["photometry"] = table_to_slim_columns(osc["photometry"])
+            changed = True
+        if changed:
+            n_changed += 1
+    return n_changed
+
+
+def _discovery_mjd_map(meta):
+    snd = meta.get("all_sndata")
+    out = {}
+    if snd is None or "Name" not in getattr(snd, "colnames", ()):
+        return out
+    has_disc = "Discovery Date" in snd.colnames
+    if not has_disc:
+        return out
+    from astropy.time import Time
+    for row in snd:
+        name = str(row["Name"]).strip()
+        try:
+            out[name] = float(Time(row["Discovery Date"]).mjd)
+        except (ValueError, TypeError):
+            continue
+    return out
+
+
+def _mission_pre_post_seconds(data, discovery_mjd):
+    if data is None or discovery_mjd is None:
+        return 0.0, 0.0
+    if "start_time" not in getattr(data, "colnames", ()):
+        return 0.0, 0.0
+    start = np.asarray(data["start_time"], dtype=float)
+    exptime = np.asarray(data["exptime"], dtype=float)
+    ok = np.isfinite(start) & np.isfinite(exptime) & (exptime > 0)
+    if not np.any(ok):
+        return 0.0, 0.0
+    pre = float(np.sum(exptime[ok & (start < discovery_mjd)]))
+    post = float(np.sum(exptime[ok & (start > discovery_mjd)]))
+    return pre, post
+
+
+def detach_imaging_from_meta(meta, directory):
+    """Move product tables into imaging/ and keep exposure scalars in sheet meta."""
+    disc = _discovery_mjd_map(meta)
+    n_detach = 0
+    for name, block in list(meta.items()):
+        if name in _SHEET_META_KEEP or not isinstance(block, dict):
+            continue
+        imaging = {}
+        changed = False
+        for mission in _IMAGING_MISSIONS:
+            mission_block = block.get(mission)
+            if not isinstance(mission_block, dict):
+                continue
+            data = mission_block.get("data")
+            if data is None:
+                continue
+            imaging[mission] = {"data": data}
+            pre, post = _mission_pre_post_seconds(data, disc.get(str(name).strip()))
+            slim = {key: val for key, val in mission_block.items() if key != "data"}
+            slim["preexplosion_seconds"] = pre
+            slim["postexplosion_seconds"] = post
+            block[mission] = slim
+            changed = True
+        if not changed:
+            continue
+        path = imaging_path(directory, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        _atomic_metadata_zstd_dump(imaging, path)
+        n_detach += 1
+    return n_detach
+
+
+def load_object_imaging(meta, name, directory):
+    """Merge sidelined product tables into ``meta[name]`` for alert summaries."""
+    if not isinstance(meta, dict) or not name:
+        return False
+    block = meta.get(name)
+    if not isinstance(block, dict):
+        return False
+    already = any(
+        isinstance(block.get(mission), dict) and block[mission].get("data") is not None
+        for mission in _IMAGING_MISSIONS
+    )
+    if already:
+        return True
+    path = imaging_path(directory, name)
+    if not os.path.isfile(path):
+        return False
+    try:
+        with open(path, "rb") as handle:
+            imaging = _decompress_metadata_blob(handle.read())
+    except Exception as exc:
+        logger.warning("imaging load failed for %s (%s): %s", name, path, exc)
+        return False
+    if not isinstance(imaging, dict):
+        return False
+    for mission, mission_block in imaging.items():
+        if not isinstance(mission_block, dict) or mission_block.get("data") is None:
+            continue
+        dest = block.setdefault(mission, {})
+        if not isinstance(dest, dict):
+            dest = {}
+            block[mission] = dest
+        dest["data"] = mission_block["data"]
+    return True
+
+
 def save_metadata_to_file(all_data, directory, make_backup=False):
     os.makedirs(directory, exist_ok=True)
     if make_backup:
         os.makedirs(os.path.join(directory, "backup"), exist_ok=True)
+    os.makedirs(imaging_dir(directory), exist_ok=True)
 
     rows = []
     for key in all_data.keys():
@@ -593,6 +1115,19 @@ def save_metadata_to_file(all_data, directory, make_backup=False):
 
     def _save_row(row):
         key, fulloutname, backupname, legacy_main, legacy_backup = row
+        n_detach = detach_imaging_from_meta(all_data[key].meta, directory)
+        if n_detach:
+            logger.info(
+                "metadata %s: detached imaging for %d object(s) into %s/",
+                key, n_detach, IMAGING_SUBDIR,
+            )
+        n_slim = slim_object_tables_in_meta(all_data[key].meta)
+        if n_slim:
+            logger.info(
+                "metadata %s: slimmed fat object tables for %d object(s)",
+                key,
+                n_slim,
+            )
         _atomic_metadata_zstd_dump(all_data[key].meta, fulloutname)
         if make_backup:
             _atomic_metadata_zstd_dump(all_data[key].meta, backupname)

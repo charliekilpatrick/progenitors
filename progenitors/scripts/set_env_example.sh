@@ -15,8 +15,9 @@
 export PROGENITORS_SHEET="your-google-sheet-id"
 # Optional: test sheet
 # export PROGENITORS_SHEET_TEST="your-test-sheet-id"
-# Optional: path to credentials.json (default: repo_root/credentials.json)
-# export PROGENITORS_CREDENTIALS_PATH="/path/to/credentials.json"
+# Service-account JSON key for uploads. Share the sheet with that account as Editor.
+# Reads of a link-shared sheet do not use this key.
+export PROGENITORS_SERVICE_ACCOUNT_JSON="/path/to/service-account.json"
 
 # ----- YSE-PZ (required for pipeline) -----
 export YSE_USER="your-yse-username"
