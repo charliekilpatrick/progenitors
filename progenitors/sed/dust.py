@@ -105,10 +105,15 @@ kappa_V = obs1.effstim('photlam') / obs2.effstim('photlam')
 # Normalize kappa for calculation below so we can derive correct luminosity
 kappa = kappa/np.max(kappa)
 
+def _as_tau(p):
+    """Return tau_V as a float from a scalar or length-1 array."""
+    arr = np.asarray(p, dtype=float).reshape(-1)
+    return float(arr[0])
+
 # Graphite, Rout/Rin=2
 def get_avg2(x, p):
     l=x*1.0e-4
-    t=p/10.0
+    t=_as_tau(p)/10.0
     tgra1 = (0.500446 + 1.795729*t - 1.877658*t*t + 0.852820*t**3 - 0.141635*t**4)
     tgra2 = (4.318269 - 14.236698*t + 13.804110*t*t - 5.991369*t**3+0.959539*t**4)/l
     tgra3 = (-5.114167 + 32.462564*t - 26.895305*t*t + 10.197398*t**3 - 1.414338*t**4)/l**2
@@ -121,7 +126,7 @@ def get_avg2(x, p):
 
 def get_gvg2(x, p):
     l=x*1.0e-4
-    s=(p[0]/10.0)**(1/2)
+    s=(_as_tau(p)/10.0)**(1/2)
     ggra1 = (0.091091-2.031641*s + 5.049221*s*s-6.399577*s**3+2.086527*s**4)
     ggra2 = (-0.705931 + 3.566326*s-40.821335*s*s + 48.029644*s**3-14.815801*s**4)/l
     ggra3 = (1.604726-22.761479*s + 90.223336*s*s-88.179577*s**3 + 25.041643*s**4)/l**2
@@ -135,7 +140,7 @@ def get_gvg2(x, p):
 # Graphite, Rout/Rin=10
 def get_avg10(x, p):
     l=x*1.0e-4
-    t=p[0]/10.0
+    t=_as_tau(p)/10.0
     tgra1 = (0.760499 + 0.879164*t - 0.350748*t*t - 0.039612*t**3+0.034161*t**4)
     tgra2 = (4.061343 - 7.166933*t + 2.791544*t*t + 0.214647*t**3 - 0.233685*t**4)/l
     tgra3 = (-5.133851 + 16.344656*t - 4.283100*t*t - 1.764900*t**3+0.780217*t**4)/l**2
@@ -149,7 +154,7 @@ def get_avg10(x, p):
 # Silicate, Rout/Rin=2
 def get_avs2(x, p):
     l=x*1.0e-4
-    t=p[0]/10.0
+    t=_as_tau(p)/10.0
     tsil1 = (0.437549 - 0.446323*t + 0.648423*t*t - 0.321970*t**3+0.055555*t**4)
     tsil2 = (-0.486741 + 4.034854*t - 5.530127*t*t + 2.711095*t**3 - 0.469112*t**4)/l
     tsil3 = (1.166512 - 12.015845*t + 14.917191*t*t - 7.058630*t**3+1.204954*t**4)/l**2
@@ -163,7 +168,7 @@ def get_avs2(x, p):
 # Silicate, Rout/Rin=10
 def get_avs10(x, p):
     l=x*1.0e-4
-    t=p[0]/10.0
+    t=_as_tau(p)/10.0
     tsil1 = (0.197398 - 0.293417*t + 0.192686*t*t - 0.041375*t**3+0.000902*t**4)
     tsil2 = (0.093593 + 2.491030*t - 1.453387*t*t + 0.239280*t**3+0.013273*t**4)/l
     tsil3 = (0.357331 - 6.883382*t + 3.239407*t*t - 0.198182*t**3 - 0.121949*t**4)/l**2
@@ -175,7 +180,7 @@ def get_avs10(x, p):
     return(asilicate10)
 
 def get_dust(x, p, model='g2'):
-    """Dust opacity curve A(lambda). `x` wavelength (Angstrom), `p` tau_V (scalar for g2, else array). `model`: g2, s2, g10, s10."""
+    """Dust opacity curve A(lambda). `x` wavelength (Angstrom), `p` tau_V (scalar or length-1 array). `model`: g2, s2, g10, s10."""
     if model=='g2': dust = get_avg2(x, p)
     elif model=='s2': dust = get_avs2(x, p)
     elif model=='g10': dust = get_avg10(x, p)
@@ -305,6 +310,17 @@ def get_new_rsg(p, rsg_model='2', dust_model='sil'):
 
     file = os.path.join(_sed_root, 'data', 'interpolate', f'rsg_{dust_model}_s{rsg_model}_fullgrid.pkl')
     models = pickle.load(open(file, 'rb'))
+    try:
+        _ = models.grid
+    except Exception:
+        from scipy.interpolate import RegularGridInterpolator
+        payload = models.__dict__
+        grid = tuple(np.asarray(axis, dtype=np.float64) for axis in payload['grid'])
+        values = np.asarray(payload['values'], dtype=np.float64)
+        models = RegularGridInterpolator(
+            grid, values, method=payload.get('method', 'linear'),
+            bounds_error=payload.get('bounds_error', False),
+            fill_value=payload.get('fill_value', np.nan))
 
     wavelengths = np.linspace(2000, 100000, 5000)
     flux = models((wavelengths, tau, lum, teff, tdust))

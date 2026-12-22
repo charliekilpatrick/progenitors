@@ -55,11 +55,31 @@ def get_spectral_data_root():
     return os.environ.get("SYNPATH", os.environ.get("PYSYN_CDBS", ""))
 
 
+def _resolve_flux_unit(unit):
+    """Map legacy flux-unit strings to astropy/synphot units."""
+    if unit == 'flam':
+        return u.erg / u.s / u.cm**2 / u.AA
+    if unit == 'fnu':
+        return u.erg / u.s / u.cm**2 / u.Hz
+    if unit in ('count', 'counts', 'photlam'):
+        return synphot_units.PHOTLAM
+    return u.Unit(unit) if isinstance(unit, str) else unit
+
+
 class _SpectrumWrapper:
-    """Wrap synphot SourceSpectrum with .wave, .flux, .name."""
-    def __init__(self, sp, name=''):
+    """
+    Wrap synphot SourceSpectrum with .wave, .flux, .name.
+
+    The underlying synphot SourceSpectrum is always kept in its native PHOTLAM
+    representation (so ``Observation``/``effstim`` magnitudes are unaffected).
+    ``.flux`` returns physical values in the wrapper's current display unit
+    (default PHOTLAM); ``convert()`` only changes that display unit and uses
+    ``synphot.units.convert_flux`` for a correct PHOTLAM->FLAM/FNU conversion.
+    """
+    def __init__(self, sp, name='', flux_unit=None):
         self._sp = sp
         self._name = name
+        self._flux_unit = flux_unit if flux_unit is not None else synphot_units.PHOTLAM
         self._wave = None
         self._flux = None
 
@@ -77,8 +97,13 @@ class _SpectrumWrapper:
     @property
     def flux(self):
         if self._flux is None:
-            f = self._sp(self._sp.waveset)
-            self._flux = np.asarray(f.value if hasattr(f, 'value') else f)
+            wave = self._sp.waveset
+            photlam = self._sp(wave)
+            if self._flux_unit == synphot_units.PHOTLAM:
+                conv = photlam
+            else:
+                conv = synphot_units.convert_flux(wave, photlam, self._flux_unit)
+            self._flux = np.asarray(conv.value if hasattr(conv, 'value') else conv)
         return self._flux
 
     @property
@@ -91,40 +116,24 @@ class _SpectrumWrapper:
 
     def __mul__(self, other):
         if np.isscalar(other):
-            return _SpectrumWrapper(self._sp * other, self._name)
+            return _SpectrumWrapper(self._sp * other, self._name,
+                flux_unit=self._flux_unit)
         return NotImplemented
 
     def __rmul__(self, other):
         if np.isscalar(other):
-            return _SpectrumWrapper(other * self._sp, self._name)
+            return _SpectrumWrapper(other * self._sp, self._name,
+                flux_unit=self._flux_unit)
         return NotImplemented
 
     def convert(self, unit):
-        """Convert spectrum to given flux unit (e.g. 'flam', 'fnu')."""
-        if unit == 'flam':
-            flux_unit = u.erg / u.s / u.cm**2 / u.AA
-        elif unit == 'fnu':
-            flux_unit = u.erg / u.s / u.cm**2 / u.Hz
-        elif unit == 'count' or unit == 'counts':
-            flux_unit = synphot_units.PHOTLAM
-        else:
-            flux_unit = u.Unit(unit) if isinstance(unit, str) else unit
-        wave = self._sp.waveset
-        f = self._sp(wave)
-        flux_val = np.asarray(f.value if hasattr(f, 'value') else f)
-        if unit == 'fnu' and hasattr(synphot_units, 'convert_flux'):
-            flux_val = synphot_units.convert_flux(
-                wave, flux_val, flux_unit
-            ).value
-        elif hasattr(f, 'to'):
-            try:
-                flux_val = f.to(flux_unit).value
-            except Exception:
-                pass
-        self._sp = SourceSpectrum(
-            Empirical1D, points=wave, lookup_table=flux_val * flux_unit
-        )
-        self._wave = None
+        """
+        Set the display flux unit (e.g. 'flam', 'fnu', 'photlam').
+
+        Does not modify the underlying synphot spectrum; ``.flux`` performs the
+        physical conversion on access via ``synphot.units.convert_flux``.
+        """
+        self._flux_unit = _resolve_flux_unit(unit)
         self._flux = None
 
 
@@ -179,27 +188,39 @@ def ArraySpectrum(wave, flux, waveunits='angstrom', fluxunits='flam', name=''):
     else:
         flux_u = flux * u.Unit(fluxunits)
     sp = SourceSpectrum(Empirical1D, points=wave_u, lookup_table=flux_u)
-    return _SpectrumWrapper(sp, name=name)
+    return _SpectrumWrapper(sp, name=name, flux_unit=flux_u.unit)
 
 
-def BlackBody(temp):
+def BlackBody(temp, wave=None):
     """
     Blackbody spectrum at given temperature (synphot backend).
 
     Returns wrapper; use .convert('fnu') then scale.
 
+    synphot's default BlackBodyNorm1D waveset shrinks with temperature and
+    can miss JWST/HST bandpasses (e.g. T=1e5 K stops near 0.32 um). Sample
+    a fixed grid covering UV through MIRI so Observation always overlaps.
+
     Parameters
     ----------
     temp : float
         Temperature in Kelvin.
+    wave : array-like, optional
+        Wavelength grid in Angstrom. Default: 1 A to 30 um.
 
     Returns
     -------
     _SpectrumWrapper
         Normalized blackbody with .wave, .flux.
     """
+    if wave is None:
+        wave = np.geomspace(1.0, 3.0e5, 10000)
+    wave = np.asarray(wave, dtype=float)
     sp = SourceSpectrum(BlackBodyNorm1D, temperature=temp)
-    return _SpectrumWrapper(sp, name='')
+    flux = sp(wave * u.AA)
+    flux_val = np.asarray(flux.value if hasattr(flux, 'value') else flux)
+    return ArraySpectrum(wave, flux_val, waveunits='angstrom',
+        fluxunits='photlam')
 
 
 def _unwrap_spectrum(sp):
@@ -241,7 +262,10 @@ def Observation(spectrum, bandpass, binset=None, force='taper', **kwargs):
     binset : array-like, optional
         Wavelength set for integration.
     force : str, optional
-        If 'taper', taper bandpass edges. Default is 'taper'.
+        Partial-overlap handling passed to synphot: 'taper' (default),
+        'extrap', or 'none'/None. synphot raises PartialOverlap unless a
+        spectrum and bandpass fully overlap, so 'taper'/'extrap' allow the
+        observation when a model spectrum doesn't span the full bandpass.
 
     Returns
     -------
@@ -249,8 +273,13 @@ def Observation(spectrum, bandpass, binset=None, force='taper', **kwargs):
         Object with .effstim(flux_unit) returning a float (e.g. magnitude).
     """
     sp = _unwrap_spectrum(spectrum)
-    bp = _taper_bp(bandpass) if force == 'taper' else bandpass
-    obs = SynphotObservation(sp, bp, binset=binset)
+    synphot_force = 'none' if force in (None, 'none') else force
+    try:
+        obs = SynphotObservation(sp, bandpass, binset=binset, force=synphot_force)
+    except TypeError:
+        # Older synphot without ``force`` kwarg: taper bandpass edges instead.
+        bp = _taper_bp(bandpass) if force == 'taper' else bandpass
+        obs = SynphotObservation(sp, bp, binset=binset)
     return _ObservationWrapper(obs)
 
 

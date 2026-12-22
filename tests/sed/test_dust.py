@@ -53,6 +53,25 @@ class TestGetDust:
             assert d.shape == x.shape
             assert np.all(d >= 0)
 
+    def test_get_dust_accepts_scalar_tau_for_all_models(self):
+        # get_bb_lum/get_ext_bb pass tau_V as a scalar (p[0]). Silicate
+        # models used to require an array and crashed with IndexError.
+        x = np.linspace(4000, 8000, 50)
+        tau = 0.5
+        for model in ('g2', 's2', 'g10', 's10'):
+            d_scalar = dust.get_dust(x, tau, model=model)
+            d_array = dust.get_dust(x, np.array([tau]), model=model)
+            assert d_scalar.shape == x.shape
+            np.testing.assert_allclose(d_scalar, d_array)
+            assert np.all(d_scalar >= 0)
+
+    def test_get_bb_lum_silicate_scalar_tau(self):
+        p = np.array([5.67, 1.0e5, 3047.0, 811.0])
+        for model in ('g2', 's2', 'g10', 's10'):
+            lum = dust.get_bb_lum(p, dust_model=model)
+            assert np.isfinite(lum)
+            assert lum > 0
+
     def test_get_dust_negative_clipped(self):
         x = np.array([3000.0, 5000.0, 7000.0])
         d = dust.get_dust(x, 0.1, model='g2')

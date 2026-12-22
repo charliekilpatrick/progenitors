@@ -1,4 +1,20 @@
 """Plot SEDs, HR/CMD diagrams, light curves, and corner plots from sed_fitter results."""
+import sys
+from pathlib import Path
+
+# Run as a path script: ``python progenitors/sed/plotting.py ...``. This file is
+# shadowed by the ``progenitors/sed/plotting/`` package, so ``python -m
+# progenitors.sed.plotting`` cannot reach it; loading as __main__ needs the repo
+# root on sys.path and an explicit package name. The ``from ..analysis`` style
+# imports are written for the subpackage depth, so __package__ must resolve ``..``
+# to ``progenitors.sed`` (i.e. __package__ = "progenitors.sed.plotting").
+if __name__ == "__main__" and __package__ is None:
+    _repo_root = Path(__file__).resolve().parents[2]
+    _repo_root_s = str(_repo_root)
+    if _repo_root_s not in sys.path:
+        sys.path.insert(0, _repo_root_s)
+    __package__ = "progenitors.sed.plotting"
+
 import warnings
 warnings.filterwarnings('ignore')
 
@@ -11,6 +27,15 @@ from numpy.random import rand
 import copy
 
 from scipy import integrate
+
+# SciPy >= 1.14 renamed integrate.simps -> integrate.simpson.
+try:
+    _simps = integrate.simps
+except AttributeError:
+    def _simps(y, x=None, dx=1.0, axis=-1):
+        if x is not None:
+            return integrate.simpson(y, x=x, axis=axis)
+        return integrate.simpson(y, dx=dx, axis=axis)
 
 import matplotlib
 import matplotlib.pyplot as plt
@@ -161,7 +186,7 @@ class sed_plot(object):
 
         rc('font',**{'family':'serif','serif':['Times'],
             'size':5.0*self.figsize})
-        rc('text', usetex=True, color=black)
+        rc('text', usetex=False, color=black)
 
         flux_fmt = r'$_{\lambda}$'+' [10'+r'$^{0}$'
         flux = '{0}{1} {2}]'
@@ -417,7 +442,7 @@ class sed_plot(object):
                 bbwave = bbwave[idx]
                 bbsflux = bbsflux[idx]
 
-                bbflux = np.abs(integrate.simps(bbwave, bbsflux))
+                bbflux = np.abs(_simps(bbwave, bbsflux))
 
                 distcm = self.fit.distance[0]*3.086e+24
                 lum = np.abs(4*np.pi*(distcm)**2*bbflux)
@@ -517,14 +542,14 @@ class sed_plot(object):
 
         if self.options.plot_title:
             ax.set_title(self.options.plot_title)
-        else:
-            ax.set_title(r"$R_{\rm out}/R_{\rm in}$=10")
 
         print(ax.get_ylim())
         print(ax.get_xlim())
 
         # Outfile
         outfile = self.options.objname.strip() + '_sed.eps'
+        if int(getattr(self.options, 'dust_width', 2)) == 10:
+            outfile = self.options.objname.strip() + '_s10_sed.eps'
         outfile = os.path.join(self.outdir, outfile)
         self.close_plot(outfile)
 

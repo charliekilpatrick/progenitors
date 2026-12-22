@@ -29,6 +29,33 @@ from astropy.table import vstack, Column, Table
 from scipy import integrate, interpolate
 from scipy.interpolate import RegularGridInterpolator, SmoothBivariateSpline
 
+# Older SciPy interpolator pickles reference scipy._lib.array_api_compat,
+# which current SciPy no longer vendors. Map that module name so existing
+# blackbody/RSG grids can still be unpickled.
+try:
+    import scipy._lib.array_api_compat  # noqa: F401
+except ModuleNotFoundError:
+    try:
+        import array_api_compat as _array_api_compat
+        sys.modules.setdefault('scipy._lib.array_api_compat', _array_api_compat)
+        try:
+            import array_api_compat.numpy as _array_api_compat_numpy
+            sys.modules.setdefault(
+                'scipy._lib.array_api_compat.numpy', _array_api_compat_numpy)
+        except ImportError:
+            pass
+    except ImportError:
+        pass
+
+# SciPy >= 1.14 renamed integrate.simps -> integrate.simpson.
+try:
+    _simps = integrate.simps
+except AttributeError:
+    def _simps(y, x=None, dx=1.0, axis=-1):
+        if x is not None:
+            return integrate.simpson(y, x=x, axis=axis)
+        return integrate.simpson(y, dx=dx, axis=axis)
+
 import emcee
 try:
     import dynesty
@@ -74,6 +101,34 @@ def _interp2d_mag_grid_to_rgi(model):
         z = z.reshape(ny, nx)
     be = getattr(model, "bounds_error", True)
     return RegularGridInterpolator((x, y), z.T, method="cubic", bounds_error=be)
+
+
+def _upgrade_rgi(model):
+    """
+    Rebuild a pickled RegularGridInterpolator from older SciPy versions.
+
+    SciPy >= 1.14 stores the grid on ``_grid``; unpickled interpolators from
+    earlier versions keep ``grid``/``values`` on ``__dict__`` and fail on call.
+    """
+    if type(model).__name__ != "RegularGridInterpolator":
+        return model
+    try:
+        _ = model.grid
+        return model
+    except Exception:
+        payload = getattr(model, "__dict__", {})
+        grid = payload.get("grid")
+        values = payload.get("values")
+        if grid is None or values is None:
+            raise
+        grid = tuple(np.asarray(axis, dtype=np.float64) for axis in grid)
+        values = np.asarray(values, dtype=np.float64)
+        method = payload.get("method", "linear")
+        bounds_error = payload.get("bounds_error", True)
+        fill_value = payload.get("fill_value", np.nan)
+        return RegularGridInterpolator(
+            grid, values, method=method, bounds_error=bounds_error,
+            fill_value=fill_value)
 
 
 def _eval_lum_logt_mag_interp(model, lum, logt):
@@ -290,7 +345,8 @@ class sed_fitter(object):
         parser.add_argument('--niter','-n', type=int, default=1,
             help='Number of iterations over which to perform emcee')
         parser.add_argument('--nsteps', type=int, default=500,
-            help='Number of steps to perform with emcee')
+            help='Number of steps to perform with emcee. Use 0 to report '+\
+            'results from an existing backend without adding samples.')
         parser.add_argument('--nwalkers', type=int, default=1000,
             help='Number of walkers to pass to emcee')
         parser.add_argument('--extinction', default=False, action='store_true',
@@ -629,7 +685,7 @@ class sed_fitter(object):
         if os.path.exists(bbfile):
             models = pickle.load(open(bbfile, 'rb'))
             for _k in list(models.keys()):
-                models[_k] = _interp2d_mag_grid_to_rgi(models[_k])
+                models[_k] = _upgrade_rgi(_interp2d_mag_grid_to_rgi(models[_k]))
             # Remove inst_filt pairs that we don't need to calculate
             for key in models.keys():
                 if key in inst_filt:
@@ -657,6 +713,19 @@ class sed_fitter(object):
                     mags[val][j,i]=mag[k]
 
         bar.finish()
+
+        # Guard against a corrupt grid: non-finite synthetic magnitudes (e.g.
+        # from a synphot Observation failure) would be smeared by the cubic
+        # interpolator into nonsense values, silently breaking the fit and, in
+        # particular, the upper-limit checks in log_likelihood. Fail loudly here
+        # rather than pickling and using a broken grid.
+        for val in inst_filt:
+            if not np.all(np.isfinite(mags[val])):
+                nbad = int(np.sum(~np.isfinite(mags[val])))
+                raise ValueError(
+                    'Blackbody grid for {0} has {1} non-finite magnitude(s); '
+                    'refusing to build interpolator. Check the synphot '
+                    'bandpass/Observation for this filter.'.format(val, nbad))
 
         for val in inst_filt:
             models[val] = RegularGridInterpolator(
@@ -715,7 +784,7 @@ class sed_fitter(object):
             sp0.convert('flam')
 
             # Normalize the spectrum so it integrates to 1 over range
-            scale = 1./integrate.simps(sp0.flux, sp0.wave)
+            scale = 1./_simps(sp0.flux, sp0.wave)
             sp0 = sp0 * scale * constants.PICKLES_CONST
 
             spectra.append(sp0)
@@ -832,6 +901,8 @@ class sed_fitter(object):
             models = {}
             if os.path.exists(pfile):
                 models = pickle.load(open(pfile, 'rb'))
+                for key in list(models.keys()):
+                    models[key] = _upgrade_rgi(models[key])
                 # Remove inst_filt pairs that we don't need to calculate
                 for key in models.keys():
                     if key in inst_filt:
@@ -994,7 +1065,7 @@ class sed_fitter(object):
     def get_bandpasses(self, inst_filt, redo=False, save=True):
 
         if (self.bandpasses and not redo and isinstance(inst_filt, list) and
-            len(inst_filt)==len(self.bandpasses)):
+            getattr(self, '_bandpass_inst_filt', None) == list(inst_filt)):
             return(self.bandpasses)
 
         bpdir = self.dirs['bandpass']
@@ -1011,6 +1082,7 @@ class sed_fitter(object):
 
         if save:
             self.bandpasses = bandpasses
+            self._bandpass_inst_filt = list(inst_filt)
 
         return(bandpasses)
 
@@ -1112,11 +1184,21 @@ class sed_fitter(object):
 
         return(sp)
 
+    def _rsg_dust_model(self):
+        """Map CLI dust composition/width onto the dust opacity model key."""
+        comp = 'grp'
+        width = 2
+        if getattr(self, 'options', None) is not None:
+            comp = getattr(self.options, 'dust_comp', comp)
+            width = getattr(self.options, 'dust_width', width)
+        prefix = 'g' if 'grp' in str(comp) else 's'
+        return f'{prefix}{int(width)}'
+
     def create_rsg(self, tau_V, lum, temp, dust_temp, sptype='all'):
         # RSG model takes luminosity in Lsol as input
         scaled_lum = 10**lum
         spec = dust.get_ext_bb((tau_V, scaled_lum, temp, dust_temp),
-            sptype=sptype)
+            sptype=sptype, dust_model=self._rsg_dust_model())
 
         return(spec)
 
@@ -1805,8 +1887,13 @@ class sed_fitter(object):
             args=(inst_filt, mag, magerr), backend=backend,
             blobs_dtype=(float, float))
 
-        # Run MCMC step - slow
-        sampler.run_mcmc(init_pos, nsteps, progress=True)
+        # Run MCMC step - slow. nsteps=0 reloads an existing backend and
+        # reports results without appending more samples.
+        if nsteps > 0:
+            sampler.run_mcmc(init_pos, nsteps, progress=True)
+        elif not use_backend_pos:
+            print('ERROR: --nsteps 0 requires an existing backend. Exiting...')
+            sys.exit(1)
 
         # Read current model probabilities, samples, and blobs from backend
         reader = self.load_backend(self.model_type, self.phottable)
@@ -1901,7 +1988,7 @@ class sed_fitter(object):
             for i, p in enumerate(param_sample):
                 p[1] = 10**p[1]
                 bar.update(i)
-                bb_lum.append(dust.get_bb_lum(p))
+                bb_lum.append(dust.get_bb_lum(p, dust_model=self._rsg_dust_model()))
             bar.finish()
             bb_lum = np.array(bb_lum)
 
@@ -2262,8 +2349,10 @@ class sed_fitter(object):
 
             elif val[3] < val[1]:
                 chi='inf'
+                lik='nan'
             else:
                 chi='nan'
+                lik='nan'
             print(fmt.format(mjd=val[4], inst=val[0], mag='%2.4f'%float(val[1]),
                 err='%.4f'%float(val[2]), model='%2.4f'%float(val[3]),
                 lik=lik, cum_lik='%.4f'%running_likelihood,
@@ -2282,12 +2371,22 @@ class sed_fitter(object):
 
     def get_wavelength_widths(self, spectrum, bandpasses):
 
+        def _to_aa(val):
+            # synphot pivot()/rectwidth() return astropy Quantity; older returns float.
+            if hasattr(val, 'to_value'):
+                return float(val.to_value(u.AA))
+            if hasattr(val, 'value'):
+                return float(val.value)
+            return float(val)
+
         wave = [] ; width = []
         for bp in bandpasses:
-            kwargs = {'force':'taper','binset': self.waves}
-            obs = S.Observation(spectrum, bp, **kwargs)
-            wave.append(bp.pivot())
-            width.append(bp.rectwidth()/2.)
+            # Pivot wavelength and rectangular width come from the bandpass
+            # itself. Observing the model spectrum is unnecessary here and
+            # fails when a dusty RSG SED (0.2-10 um) does not overlap a
+            # long-wavelength filter such as MIRI F2100W.
+            wave.append(_to_aa(bp.pivot()))
+            width.append(_to_aa(bp.rectwidth())/2.)
 
         return(np.array(wave), np.array(width))
 
