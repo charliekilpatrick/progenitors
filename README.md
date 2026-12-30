@@ -25,18 +25,79 @@ Methods for downloading, organizing, and analyzing data for progenitor systems o
 
 ## Installation
 
-From the **repository root**:
+Python 3.12 to 3.14. All Python dependencies are listed in [`pyproject.toml`](pyproject.toml), and every method below installs from that list. No compiler is needed on common Linux and macOS systems.
+
+### Recommended: clone and install in editable mode
+
+Use this to run the SED fitter on your own photometry or to change the code. Input photometry, fit results and figures are read from and written to `progenitors/sed/` in the clone.
 
 ```bash
-pip install -e .
-pip install -e ".[dev]"   # pytest, sphinx, and the SED fitting packages used by the tests
+git clone https://github.com/charliekilpatrick/progenitors.git
+cd progenitors
 ```
 
-**Optional extras:** `[sed]`, `[sed_hst]` (stsynphot), `[sed_fit]` (emcee, dynesty, extinction, matplotlib, corner).
+Then use **one** of these:
 
-**Conda:** `conda env create -f environment.yml && conda activate progenitors && pip install -e .`
+**Conda** supplies Python 3.14, and pip installs the rest, including the test and docs tools:
 
-**Verify:** `progenitors --help` and `pytest tests/ -v`
+```bash
+conda env create -f environment.yml      # add "-n NAME" for a name other than "progenitors"
+conda activate progenitors
+```
+
+**pip**, with a Python you already have:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+**uv**, which also downloads Python if needed:
+
+```bash
+uv venv --python 3.14
+source .venv/bin/activate
+uv pip install -e ".[dev]"
+```
+
+To update later: `git pull && pip install -e ".[dev]"` (with uv, `uv pip install`).
+
+### Without a clone
+
+This is enough for the pipeline, or to import the package from other code. It includes the filter curves, model grids and MIST tracks, about 130 MB installed.
+
+```bash
+pip install "git+https://github.com/charliekilpatrick/progenitors.git"
+```
+
+Reinstalling erases files saved inside the package, so use a clone for SED fitting.
+
+### Check the installation
+
+```bash
+progenitors --help
+python scripts/check_install.py                 # from a clone: imports, data files, a small calculation
+pytest -m "not slow and not remote"             # from a clone, with [dev] or [test]
+```
+
+### Optional extras
+
+| Extra | Adds |
+| ----- | ---- |
+| `[test]` | pytest and pytest-cov |
+| `[docs]` | Sphinx and its theme |
+| `[dev]` | `[test]`, `[docs]` and `build` |
+| `[stsynphot]` | stsynphot, for HST filters without a curve in `progenitors/sed/data/bandpass`. It also needs the STScI reference files, with `PYSYN_CDBS` pointing to them. |
+
+### Data that is not in the repository
+
+- **Dust maps:** the SFD maps (130 MB) download the first time the SED fitter needs a Milky Way reddening. To get them in advance: `python -c "from progenitors.sfd_dust import import_dustmap; import_dustmap()"`.
+- **Filter curves:** all are included. `python scripts/build_sed_bandpasses.py` restores missing HST, JWST, Roman and Euclid curves from the SVO Filter Profile Service.
+- **Model grids:** `rsg.pkl` and `pickles.pkl` are included. The larger dusty red supergiant grids are on Google Drive; see [`progenitors/sed/data/interpolate/README`](progenitors/sed/data/interpolate/README).
+- **Metadata cache:** in a clone, set `PROGENITORS_METADATA_DIR` before running the pipeline. `progenitors/metadata` in the repository links to a disk that exists only on the maintainer's machine. An install without a clone uses `~/.local/share/progenitors/metadata` by default.
+
+The pipeline also needs credentials; see the next section.
 
 ---
 
@@ -56,7 +117,7 @@ Credentials and API keys use **environment variables** only. See `progenitors.en
 | Pipeline log level | `PROGENITORS_LOG_LEVEL` (`DEBUG`, `INFO`, `WARNING`, `ERROR`; default `INFO`) or CLI `--log-level`. Set `NO_COLOR=1` to disable ANSI colors. |
 | Metadata compression | `PROGENITORS_METADATA_ZSTD_LEVEL` — zstd level for `.pkl.zst` cache (default `1` = fast; use `3`–`6` for smaller files). |
 | Metadata fsync | `PROGENITORS_METADATA_FSYNC=0` — skip `fsync` after metadata writes (faster on cloud folders; slightly less crash-safe). |
-| Metadata cache directory | `PROGENITORS_METADATA_DIR` — override cache path (use a local SSD path for faster load/save than cloud-synced folders). |
+| Metadata cache directory | `PROGENITORS_METADATA_DIR` — cache path; **set this in a clone** (see [Installation](#data-that-is-not-in-the-repository)). A local SSD is faster than a cloud-synced folder. |
 | Corrupt main cache | `PROGENITORS_METADATA_QUARANTINE_CORRUPT=0` — do not rename a bad `*.pkl.zst` to `*.corrupt` after loading from backup (default is to quarantine). |
 | Google Sheets writes | `PROGENITORS_SHEETS_WRITE_INTERVAL` — minimum seconds between write calls (default `1.05`, ~60/min quota). Retries with backoff on HTTP 429/503. |
 
@@ -109,7 +170,7 @@ progenitors --update-tns-class --update-classification --trim-metadata --alert
 
 (`--update-tns-class` ensures `tns` is included in the metadata types for this run; the default metadata set already includes `tns`, so this flag matters most when you pass a custom `--metadata` list that omitted it.)
 
-**Local metadata cache:** zstd-compressed pickle (`.pkl.zst`) under [`progenitors/metadata/`](progenitors/metadata/README.md) by default, or `PROGENITORS_METADATA_DIR` if set; legacy `.pkl` is still read until a save migrates it. Gitignored.
+**Local metadata cache:** zstd-compressed pickle (`.pkl.zst`) in `PROGENITORS_METADATA_DIR` if set, otherwise `progenitors/metadata/` in a clone or `~/.local/share/progenitors/metadata` in a regular install; legacy `.pkl` is still read until a save migrates it. Gitignored.
 
 **Python (sheets and metadata):**
 
@@ -161,8 +222,6 @@ Build Sphinx docs from repo root: `pip install -e ".[dev]"` then `sphinx-build -
 
 ## Issues, contributing, and contact
 
-- **Submitting issues:** Use [GitHub Issues](https://github.com/YOUR_ORG/progenitors/issues) for bugs, feature requests, or documentation improvements. Include steps to reproduce (for bugs), your environment (OS, Python version), and avoid posting credentials. See [CONTRIBUTING.md](CONTRIBUTING.md) for detailed guidelines.
+- **Submitting issues:** Use [GitHub Issues](https://github.com/charliekilpatrick/progenitors/issues) for bugs, feature requests, or documentation improvements. Include steps to reproduce (for bugs), your environment (OS, Python version), and avoid posting credentials. See [CONTRIBUTING.md](CONTRIBUTING.md) for detailed guidelines.
 - **Contributing:** Fork the repo, create a branch, install with `pip install -e ".[dev]"`, run tests (`pytest -m "not slow and not remote" -v`), and open a pull request. Keep changes focused and update docs as needed. Full instructions: [CONTRIBUTING.md](CONTRIBUTING.md).
 - **Contact:** **Charlie Kilpatrick** — [ckilpatrick@northwestern.edu](mailto:ckilpatrick@northwestern.edu). For sensitive or security-related matters, contact by email rather than opening a public issue.
-
-Replace `YOUR_ORG/progenitors` in the Issues link with your repository URL if different.

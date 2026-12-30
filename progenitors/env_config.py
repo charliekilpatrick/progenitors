@@ -25,6 +25,25 @@ def get_env(key, default=""):
     return os.environ.get(key, default)
 
 
+def validate_metadata_dir(directory):
+    """
+    Exit with a clear message if the metadata cache is a link to nowhere.
+
+    The repository tracks ``progenitors/metadata`` as a link to the
+    maintainer's data disk. Elsewhere, or when that disk is not mounted, the
+    run would otherwise fail only when it saves.
+    """
+    if os.path.islink(directory) and not os.path.exists(directory):
+        logger.error(
+            "Metadata directory %s links to %s, which does not exist. Set "
+            "PROGENITORS_METADATA_DIR to a directory for the cache, or mount "
+            "that disk.",
+            directory,
+            os.readlink(directory),
+        )
+        sys.exit(1)
+
+
 def validate_env(features):
     """
     Check that all environment variables required for the given features are set.
