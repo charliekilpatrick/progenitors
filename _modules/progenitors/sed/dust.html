@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+
+<html lang="en" data-content_root="../../../">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>progenitors.sed.dust &#8212; progenitors 0.1.0+g364bbb5 documentation</title>
+    <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=5ecbeea2" />
+    <link rel="stylesheet" type="text/css" href="../../../_static/basic.css?v=b08954a9" />
+    <link rel="stylesheet" type="text/css" href="../../../_static/alabaster.css?v=27fed22d" />
+    <script src="../../../_static/documentation_options.js?v=b5ac1126"></script>
+    <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
+    <script src="../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <link rel="index" title="Index" href="../../../genindex.html" />
+    <link rel="search" title="Search" href="../../../search.html" />
+   
+  <link rel="stylesheet" href="../../../_static/custom.css" type="text/css" />
+  
+
+  
+  
+
+  </head><body>
+  
+
+    <div class="document">
+      <div class="documentwrapper">
+        <div class="bodywrapper">
+          
+
+          <div class="body" role="main">
+            
+  <h1>Source code for progenitors.sed.dust</h1><div class="highlight"><pre>
+<span></span><span class="sd">"""</span>
+<span class="sd">Dust and RSG (red supergiant) SED utilities.</span>
+
+<span class="sd">Provides dust opacity curves (graphite/silicate, Rout/Rin=2 or 10), RSG model</span>
+<span class="sd">spectra, and combined star+dust+blackbody spectra for fitting. Data files</span>
+<span class="sd">are read from data/dust/ (wavelength, opacity, RSG grids).</span>
+<span class="sd">"""</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">astropy.io</span><span class="w"> </span><span class="kn">import</span> <span class="n">ascii</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">scipy</span><span class="w"> </span><span class="kn">import</span> <span class="n">interpolate</span>
+
+<span class="k">try</span><span class="p">:</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">scipy.integrate</span><span class="w"> </span><span class="kn">import</span> <span class="n">simps</span>
+<span class="k">except</span> <span class="ne">ImportError</span><span class="p">:</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">scipy.integrate</span><span class="w"> </span><span class="kn">import</span> <span class="n">simpson</span>
+
+<div class="viewcode-block" id="simps">
+<a class="viewcode-back" href="../../../sed.html#progenitors.sed.dust.simps">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">simps</span><span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">x</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">dx</span><span class="o">=</span><span class="mf">1.0</span><span class="p">,</span> <span class="n">axis</span><span class="o">=-</span><span class="mi">1</span><span class="p">):</span>
+        <span class="k">if</span> <span class="n">x</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">simpson</span><span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">x</span><span class="o">=</span><span class="n">x</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="n">axis</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">simpson</span><span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">dx</span><span class="o">=</span><span class="n">dx</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="n">axis</span><span class="p">)</span></div>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">.</span><span class="w"> </span><span class="kn">import</span> <span class="n">synphot_compat</span> <span class="k">as</span> <span class="n">S</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.bandpasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">BANDPASS_DIR</span><span class="p">,</span> <span class="n">read_bandpass</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.interp</span><span class="w"> </span><span class="kn">import</span> <span class="n">Interp2d</span><span class="p">,</span> <span class="n">update_interpolator</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">sys</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pickle</span>
+
+<span class="n">_sed_root</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">dirname</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">abspath</span><span class="p">(</span><span class="vm">__file__</span><span class="p">))</span>
+<span class="n">dustdir</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">_sed_root</span><span class="p">,</span> <span class="s1">'data'</span><span class="p">,</span> <span class="s1">'dust'</span><span class="p">)</span> <span class="o">+</span> <span class="n">os</span><span class="o">.</span><span class="n">sep</span>
+
+<span class="c1"># RSG models for range of temperatures</span>
+<span class="n">temp</span><span class="o">=</span><span class="p">[</span><span class="mi">2600</span><span class="p">,</span><span class="mi">2800</span><span class="p">,</span><span class="mi">3000</span><span class="p">,</span><span class="mi">3200</span><span class="p">,</span><span class="mi">3300</span><span class="p">,</span><span class="mi">3400</span><span class="p">,</span><span class="mi">3500</span><span class="p">,</span><span class="mi">3600</span><span class="p">,</span><span class="mi">3700</span><span class="p">,</span><span class="mi">3800</span><span class="p">,</span><span class="mi">3900</span><span class="p">,</span><span class="mi">4000</span><span class="p">,</span>
+            <span class="mi">4250</span><span class="p">,</span><span class="mi">4500</span><span class="p">,</span><span class="mi">5000</span><span class="p">,</span><span class="mi">6000</span><span class="p">,</span><span class="mi">7000</span><span class="p">,</span><span class="mi">8000</span><span class="p">]</span>
+<span class="n">temp</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">temp</span><span class="p">)</span>
+
+<span class="c1"># This is the total integrated flux of a source with Lum = 1 Lsun in units of</span>
+<span class="c1"># erg/s/cm2.  Used to renormalize the RSG spectrum.  This is equivalent to</span>
+<span class="c1"># 3.839e33/(4 * pi * (10 * 3.08568025e18)^2) for 1 Lsol at 10 pc.</span>
+<span class="n">FLUX_SCALE</span> <span class="o">=</span> <span class="mf">3.22398177e-7</span>
+
+<span class="c1"># Dust-to-gas mass ratio assumption</span>
+<span class="n">DUST_TO_GAS</span> <span class="o">=</span> <span class="mf">0.01</span>
+
+<span class="c1"># Wavelength range (Angstrom) for masked SED operations when not using full grid</span>
+<span class="n">WAVE_MASK_MIN_AA</span> <span class="o">=</span> <span class="mf">3500.0</span>
+<span class="n">WAVE_MASK_MAX_AA</span> <span class="o">=</span> <span class="mf">1.0e5</span>
+
+<span class="n">data10</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">loadtxt</span><span class="p">(</span><span class="n">dustdir</span><span class="o">+</span><span class="s1">'data10.dat'</span><span class="p">,</span> <span class="n">unpack</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">)</span>
+<span class="c1">#data05 = np.loadtxt(dustdir+'data05.dat', unpack=True, dtype=float)</span>
+<span class="c1">#data0_5 = np.loadtxt(dustdir+'data0-5.dat', unpack=True, dtype=float)</span>
+<span class="c1">#data00 = np.loadtxt(dustdir+'data00.dat', unpack=True, dtype=float)</span>
+
+<span class="n">kappa</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">loadtxt</span><span class="p">(</span><span class="n">dustdir</span><span class="o">+</span><span class="s1">'dust01_trans.dat'</span><span class="p">)</span>
+<span class="n">wavelength</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">loadtxt</span><span class="p">(</span><span class="n">dustdir</span><span class="o">+</span><span class="s1">'wavelength.dat'</span><span class="p">)</span>
+
+<div class="viewcode-block" id="rebin">
+<a class="viewcode-back" href="../../../sed.html#progenitors.sed.dust.rebin">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">rebin</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">newshape</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Rebin 1D array `a` to length `newshape` by averaging consecutive bins."""</span>
+    <span class="n">newarray</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">newshape</span><span class="p">)</span>
+    <span class="n">curr</span> <span class="o">=</span> <span class="mi">0</span>
+    <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">newshape</span><span class="p">):</span>
+        <span class="n">s</span> <span class="o">=</span> <span class="nb">slice</span><span class="p">(</span><span class="n">curr</span><span class="p">,</span> <span class="n">curr</span><span class="o">+</span><span class="nb">int</span><span class="p">(</span><span class="n">a</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">/</span><span class="n">newshape</span><span class="p">),</span> <span class="mi">1</span><span class="p">)</span>
+        <span class="n">newarray</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">a</span><span class="p">[</span><span class="n">s</span><span class="p">])</span>
+        <span class="n">curr</span> <span class="o">+=</span> <span class="nb">int</span><span class="p">(</span><span class="n">a</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">/</span><span class="n">newshape</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">newarray</span></div>
+
+
+<span class="n">wavelength</span> <span class="o">=</span> <span class="n">rebin</span><span class="p">(</span><span class="n">wavelength</span><span class="p">,</span> <span class="mi">7748</span><span class="p">)</span>
+<span class="n">rsg_10</span> <span class="o">=</span> <span class="n">Interp2d</span><span class="p">(</span><span class="n">wavelength</span><span class="p">,</span> <span class="n">temp</span><span class="p">,</span> <span class="n">data10</span><span class="p">)</span>
+<span class="c1">#rsg_05 = Interp2d(wavelength, temp[:data05.shape[0]], data05)</span>
+<span class="c1">#rsg_0_5 = Interp2d(wavelength, temp[:data0_5.shape[0]], data0_5)</span>
+<span class="c1">#rsg_00 = Interp2d(wavelength, temp[:data00.shape[0]], data00)</span>
+
+<span class="c1"># kappa_V, the opacity in V-band calculated from dust01_trans.dat</span>
+<span class="n">_bp_wave</span><span class="p">,</span> <span class="n">_bp_thru</span> <span class="o">=</span> <span class="n">read_bandpass</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">BANDPASS_DIR</span><span class="p">,</span> <span class="s1">'JOHNSON.V.dat'</span><span class="p">))</span>
+<span class="n">_kappa_on_bp</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">interp</span><span class="p">(</span><span class="n">_bp_wave</span><span class="p">,</span> <span class="n">wavelength</span><span class="p">,</span> <span class="n">kappa</span><span class="p">,</span> <span class="n">left</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span> <span class="n">right</span><span class="o">=</span><span class="mf">0.0</span><span class="p">)</span>
+<span class="n">kappa_V</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">trapezoid</span><span class="p">(</span><span class="n">_kappa_on_bp</span> <span class="o">*</span> <span class="n">_bp_thru</span><span class="p">,</span> <span class="n">_bp_wave</span><span class="p">)</span> <span class="o">/</span>
+                <span class="n">np</span><span class="o">.</span><span class="n">trapezoid</span><span class="p">(</span><span class="n">_bp_thru</span><span class="p">,</span> <span class="n">_bp_wave</span><span class="p">))</span>
+
+<span class="c1"># Normalize kappa for calculation below so we can derive correct luminosity</span>
+<span class="n">kappa</span> <span class="o">=</span> <span class="n">kappa</span><span class="o">/</span><span class="n">np</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="n">kappa</span><span class="p">)</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_as_tau</span><span class="p">(</span><span class="n">p</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Return tau_V as a float from a scalar or length-1 array."""</span>
+    <span class="n">arr</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">p</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">)</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
+    <span class="k">return</span> <span class="nb">float</span><span class="p">(</span><span class="n">arr</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
+
+<span class="c1"># Graphite, Rout/Rin=2</span>
+<div class="viewcode-block" id="get_avg2">
+<a class="viewcode-back" href="../../../sed.html#progenitors.sed.dust.get_avg2">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">get_avg2</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">p</span><span class="p">):</span>
+    <span class="n">l</span><span class="o">=</span><span class="n">x</span><span class="o">*</span><span class="mf">1.0e-4</span>
+    <span class="n">t</span><span class="o">=</span><span class="n">_as_tau</span><span class="p">(</span><span class="n">p</span><span class="p">)</span><span class="o">/</span><span class="mf">10.0</span>
+    <span class="n">tgra1</span> <span class="o">=</span> <span class="p">(</span><span class="mf">0.500446</span> <span class="o">+</span> <span class="mf">1.795729</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">1.877658</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">+</span> <span class="mf">0.852820</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span> <span class="o">-</span> <span class="mf">0.141635</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span>
+    <span class="n">tgra2</span> <span class="o">=</span> <span class="p">(</span><span class="mf">4.318269</span> <span class="o">-</span> <span class="mf">14.236698</span><span class="o">*</span><span class="n">t</span> <span class="o">+</span> <span class="mf">13.804110</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">5.991369</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span><span class="o">+</span><span class="mf">0.959539</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span>
+    <span class="n">tgra3</span> <span class="o">=</span> <span class="p">(</span><span class="o">-</span><span class="mf">5.114167</span> <span class="o">+</span> <span class="mf">32.462564</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">26.895305</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">+</span> <span class="mf">10.197398</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span> <span class="o">-</span> <span class="mf">1.414338</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span><span class="o">**</span><span class="mi">2</span>
+    <span class="n">tgra4</span> <span class="o">=</span> <span class="p">(</span><span class="mf">3.384105</span> <span class="o">-</span> <span class="mf">21.107633</span><span class="o">*</span><span class="n">t</span> <span class="o">+</span> <span class="mf">12.229167</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">2.172318</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span> <span class="o">-</span> <span class="mf">0.149866</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span><span class="o">**</span><span class="mi">3</span>
+    <span class="n">tgra5</span> <span class="o">=</span> <span class="p">(</span><span class="o">-</span><span class="mf">1.059677</span> <span class="o">+</span> <span class="mf">5.553703</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">1.527415</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">0.881450</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span><span class="o">+</span><span class="mf">0.391763</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span><span class="o">**</span><span class="mi">4</span>
+    <span class="n">tgra6</span> <span class="o">=</span> <span class="p">(</span><span class="mf">0.121772</span> <span class="o">-</span> <span class="mf">0.518968</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">0.048566</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">+</span> <span class="mf">0.248002</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span> <span class="o">-</span> <span class="mf">0.077054</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span><span class="o">**</span><span class="mi">5</span>
+    <span class="n">agraphite2</span> <span class="o">=</span> <span class="p">(</span><span class="n">tgra1</span> <span class="o">+</span> <span class="n">tgra2</span> <span class="o">+</span> <span class="n">tgra3</span> <span class="o">+</span> <span class="n">tgra4</span> <span class="o">+</span> <span class="n">tgra5</span> <span class="o">+</span> <span class="n">tgra6</span><span class="p">)</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">l</span><span class="o">**</span><span class="p">(</span><span class="o">-</span><span class="mf">1.375229</span><span class="p">)</span>
+
+    <span class="k">return</span><span class="p">(</span><span class="n">agraphite2</span><span class="p">)</span></div>
+
+
+<div class="viewcode-block" id="get_gvg2">
+<a class="viewcode-back" href="../../../sed.html#progenitors.sed.dust.get_gvg2">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">get_gvg2</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">p</span><span class="p">):</span>
+    <span class="n">l</span><span class="o">=</span><span class="n">x</span><span class="o">*</span><span class="mf">1.0e-4</span>
+    <span class="n">s</span><span class="o">=</span><span class="p">(</span><span class="n">_as_tau</span><span class="p">(</span><span class="n">p</span><span class="p">)</span><span class="o">/</span><span class="mf">10.0</span><span class="p">)</span><span class="o">**</span><span class="p">(</span><span class="mi">1</span><span class="o">/</span><span class="mi">2</span><span class="p">)</span>
+    <span class="n">ggra1</span> <span class="o">=</span> <span class="p">(</span><span class="mf">0.091091</span><span class="o">-</span><span class="mf">2.031641</span><span class="o">*</span><span class="n">s</span> <span class="o">+</span> <span class="mf">5.049221</span><span class="o">*</span><span class="n">s</span><span class="o">*</span><span class="n">s</span><span class="o">-</span><span class="mf">6.399577</span><span class="o">*</span><span class="n">s</span><span class="o">**</span><span class="mi">3</span><span class="o">+</span><span class="mf">2.086527</span><span class="o">*</span><span class="n">s</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span>
+    <span class="n">ggra2</span> <span class="o">=</span> <span class="p">(</span><span class="o">-</span><span class="mf">0.705931</span> <span class="o">+</span> <span class="mf">3.566326</span><span class="o">*</span><span class="n">s</span><span class="o">-</span><span class="mf">40.821335</span><span class="o">*</span><span class="n">s</span><span class="o">*</span><span class="n">s</span> <span class="o">+</span> <span class="mf">48.029644</span><span class="o">*</span><span class="n">s</span><span class="o">**</span><span class="mi">3</span><span class="o">-</span><span class="mf">14.815801</span><span class="o">*</span><span class="n">s</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span>
+    <span class="n">ggra3</span> <span class="o">=</span> <span class="p">(</span><span class="mf">1.604726</span><span class="o">-</span><span class="mf">22.761479</span><span class="o">*</span><span class="n">s</span> <span class="o">+</span> <span class="mf">90.223336</span><span class="o">*</span><span class="n">s</span><span class="o">*</span><span class="n">s</span><span class="o">-</span><span class="mf">88.179577</span><span class="o">*</span><span class="n">s</span><span class="o">**</span><span class="mi">3</span> <span class="o">+</span> <span class="mf">25.041643</span><span class="o">*</span><span class="n">s</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span><span class="o">**</span><span class="mi">2</span>
+    <span class="n">ggra4</span> <span class="o">=</span> <span class="p">(</span><span class="o">-</span><span class="mf">1.240894</span> <span class="o">+</span> <span class="mf">20.383229</span><span class="o">*</span><span class="n">s</span><span class="o">-</span><span class="mf">63.820599</span><span class="o">*</span><span class="n">s</span><span class="o">*</span><span class="n">s</span> <span class="o">+</span> <span class="mf">57.434801</span><span class="o">*</span><span class="n">s</span><span class="o">**</span><span class="mi">3</span><span class="o">-</span><span class="mf">15.475733</span><span class="o">*</span><span class="n">s</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span><span class="o">**</span><span class="mi">3</span>
+    <span class="n">ggra5</span> <span class="o">=</span> <span class="p">(</span><span class="mf">0.392600</span><span class="o">-</span><span class="mf">6.856117</span><span class="o">*</span><span class="n">s</span> <span class="o">+</span> <span class="mf">19.106438</span><span class="o">*</span><span class="n">s</span><span class="o">*</span><span class="n">s</span><span class="o">-</span><span class="mf">16.340312</span><span class="o">*</span><span class="n">s</span><span class="o">**</span><span class="mi">3</span><span class="o">+</span><span class="mf">4.240107</span><span class="o">*</span><span class="n">s</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span><span class="o">**</span><span class="mi">4</span>
+    <span class="n">ggra6</span> <span class="o">=</span> <span class="p">(</span><span class="o">-</span><span class="mf">0.044443</span> <span class="o">+</span> <span class="mf">0.800158</span><span class="o">*</span><span class="n">s</span><span class="o">-</span><span class="mf">2.078890</span><span class="o">*</span><span class="n">s</span><span class="o">*</span><span class="n">s</span> <span class="o">+</span> <span class="mf">1.716855</span><span class="o">*</span><span class="n">s</span><span class="o">**</span><span class="mi">3</span><span class="o">-</span><span class="mf">0.433098</span><span class="o">*</span><span class="n">s</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span><span class="o">**</span><span class="mi">5</span>
+    <span class="n">ggraphite2</span> <span class="o">=</span> <span class="o">-</span><span class="p">(</span><span class="n">ggra1</span> <span class="o">+</span> <span class="n">ggra2</span> <span class="o">+</span> <span class="n">ggra3</span> <span class="o">+</span> <span class="n">ggra4</span> <span class="o">+</span> <span class="n">ggra5</span> <span class="o">+</span> <span class="n">ggra6</span><span class="p">)</span><span class="o">*</span><span class="n">s</span><span class="o">/</span><span class="p">(</span><span class="mi">1</span> <span class="o">+</span> <span class="n">l</span><span class="o">**</span><span class="p">(</span><span class="mf">3.608885</span><span class="p">))</span>
+
+    <span class="k">return</span><span class="p">(</span><span class="n">ggraphite2</span><span class="p">)</span></div>
+
+
+<span class="c1"># Graphite, Rout/Rin=10</span>
+<div class="viewcode-block" id="get_avg10">
+<a class="viewcode-back" href="../../../sed.html#progenitors.sed.dust.get_avg10">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">get_avg10</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">p</span><span class="p">):</span>
+    <span class="n">l</span><span class="o">=</span><span class="n">x</span><span class="o">*</span><span class="mf">1.0e-4</span>
+    <span class="n">t</span><span class="o">=</span><span class="n">_as_tau</span><span class="p">(</span><span class="n">p</span><span class="p">)</span><span class="o">/</span><span class="mf">10.0</span>
+    <span class="n">tgra1</span> <span class="o">=</span> <span class="p">(</span><span class="mf">0.760499</span> <span class="o">+</span> <span class="mf">0.879164</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">0.350748</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">0.039612</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span><span class="o">+</span><span class="mf">0.034161</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span>
+    <span class="n">tgra2</span> <span class="o">=</span> <span class="p">(</span><span class="mf">4.061343</span> <span class="o">-</span> <span class="mf">7.166933</span><span class="o">*</span><span class="n">t</span> <span class="o">+</span> <span class="mf">2.791544</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">+</span> <span class="mf">0.214647</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span> <span class="o">-</span> <span class="mf">0.233685</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span>
+    <span class="n">tgra3</span> <span class="o">=</span> <span class="p">(</span><span class="o">-</span><span class="mf">5.133851</span> <span class="o">+</span> <span class="mf">16.344656</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">4.283100</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">1.764900</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span><span class="o">+</span><span class="mf">0.780217</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span><span class="o">**</span><span class="mi">2</span>
+    <span class="n">tgra4</span> <span class="o">=</span> <span class="p">(</span><span class="mf">3.387184</span> <span class="o">-</span> <span class="mf">10.066016</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">1.260999</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">+</span> <span class="mf">4.103272</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span> <span class="o">-</span> <span class="mf">1.160204</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span><span class="o">**</span><span class="mi">3</span>
+    <span class="n">tgra5</span> <span class="o">=</span> <span class="p">(</span><span class="o">-</span><span class="mf">1.052057</span> <span class="o">+</span> <span class="mf">2.479576</span><span class="o">*</span><span class="n">t</span> <span class="o">+</span> <span class="mf">1.618868</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">2.030708</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span><span class="o">+</span><span class="mf">0.516503</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span><span class="o">**</span><span class="mi">4</span>
+    <span class="n">tgra6</span> <span class="o">=</span> <span class="p">(</span><span class="mf">0.120327</span> <span class="o">-</span> <span class="mf">0.214118</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">0.293914</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">+</span> <span class="mf">0.295687</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span> <span class="o">-</span> <span class="mf">0.071840</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span><span class="o">**</span><span class="mi">5</span>
+    <span class="n">agraphite10</span> <span class="o">=</span> <span class="p">(</span><span class="n">tgra1</span> <span class="o">+</span> <span class="n">tgra2</span> <span class="o">+</span> <span class="n">tgra3</span> <span class="o">+</span> <span class="n">tgra4</span> <span class="o">+</span> <span class="n">tgra5</span> <span class="o">+</span> <span class="n">tgra6</span><span class="p">)</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">l</span><span class="o">**</span><span class="p">(</span><span class="o">-</span><span class="mf">1.475236</span><span class="p">)</span>
+
+    <span class="k">return</span><span class="p">(</span><span class="n">agraphite10</span><span class="p">)</span></div>
+
+
+<span class="c1"># Silicate, Rout/Rin=2</span>
+<div class="viewcode-block" id="get_avs2">
+<a class="viewcode-back" href="../../../sed.html#progenitors.sed.dust.get_avs2">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">get_avs2</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">p</span><span class="p">):</span>
+    <span class="n">l</span><span class="o">=</span><span class="n">x</span><span class="o">*</span><span class="mf">1.0e-4</span>
+    <span class="n">t</span><span class="o">=</span><span class="n">_as_tau</span><span class="p">(</span><span class="n">p</span><span class="p">)</span><span class="o">/</span><span class="mf">10.0</span>
+    <span class="n">tsil1</span> <span class="o">=</span> <span class="p">(</span><span class="mf">0.437549</span> <span class="o">-</span> <span class="mf">0.446323</span><span class="o">*</span><span class="n">t</span> <span class="o">+</span> <span class="mf">0.648423</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">0.321970</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span><span class="o">+</span><span class="mf">0.055555</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span>
+    <span class="n">tsil2</span> <span class="o">=</span> <span class="p">(</span><span class="o">-</span><span class="mf">0.486741</span> <span class="o">+</span> <span class="mf">4.034854</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">5.530127</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">+</span> <span class="mf">2.711095</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span> <span class="o">-</span> <span class="mf">0.469112</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span>
+    <span class="n">tsil3</span> <span class="o">=</span> <span class="p">(</span><span class="mf">1.166512</span> <span class="o">-</span> <span class="mf">12.015845</span><span class="o">*</span><span class="n">t</span> <span class="o">+</span> <span class="mf">14.917191</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">7.058630</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span><span class="o">+</span><span class="mf">1.204954</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span><span class="o">**</span><span class="mi">2</span>
+    <span class="n">tsil4</span> <span class="o">=</span> <span class="p">(</span><span class="o">-</span><span class="mf">0.655682</span> <span class="o">+</span> <span class="mf">13.849514</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">14.342367</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">+</span> <span class="mf">6.165157</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span> <span class="o">-</span> <span class="mf">0.984406</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span><span class="o">**</span><span class="mi">3</span>
+    <span class="n">tsil5</span> <span class="o">=</span> <span class="p">(</span><span class="mf">0.169689</span> <span class="o">-</span> <span class="mf">4.956815</span><span class="o">*</span><span class="n">t</span> <span class="o">+</span> <span class="mf">4.137525</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">1.419899</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span><span class="o">+</span><span class="mf">0.176166</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span><span class="o">**</span><span class="mi">4</span>
+    <span class="n">tsil6</span> <span class="o">=</span> <span class="p">(</span><span class="o">-</span><span class="mf">0.016829</span> <span class="o">+</span> <span class="mf">0.582619</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">0.381166</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">+</span> <span class="mf">0.083593</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span> <span class="o">-</span> <span class="mf">0.002153</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span><span class="o">**</span><span class="mi">5</span>
+    <span class="n">asilicate2</span> <span class="o">=</span> <span class="p">(</span><span class="n">tsil1</span> <span class="o">+</span> <span class="n">tsil2</span> <span class="o">+</span> <span class="n">tsil3</span> <span class="o">+</span> <span class="n">tsil4</span> <span class="o">+</span> <span class="n">tsil5</span> <span class="o">+</span> <span class="n">tsil6</span><span class="p">)</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">l</span><span class="o">**</span><span class="p">(</span><span class="o">-</span><span class="mf">0.642318</span><span class="p">)</span>
+
+    <span class="k">return</span><span class="p">(</span><span class="n">asilicate2</span><span class="p">)</span></div>
+
+
+<span class="c1"># Silicate, Rout/Rin=10</span>
+<div class="viewcode-block" id="get_avs10">
+<a class="viewcode-back" href="../../../sed.html#progenitors.sed.dust.get_avs10">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">get_avs10</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">p</span><span class="p">):</span>
+    <span class="n">l</span><span class="o">=</span><span class="n">x</span><span class="o">*</span><span class="mf">1.0e-4</span>
+    <span class="n">t</span><span class="o">=</span><span class="n">_as_tau</span><span class="p">(</span><span class="n">p</span><span class="p">)</span><span class="o">/</span><span class="mf">10.0</span>
+    <span class="n">tsil1</span> <span class="o">=</span> <span class="p">(</span><span class="mf">0.197398</span> <span class="o">-</span> <span class="mf">0.293417</span><span class="o">*</span><span class="n">t</span> <span class="o">+</span> <span class="mf">0.192686</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">0.041375</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span><span class="o">+</span><span class="mf">0.000902</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span>
+    <span class="n">tsil2</span> <span class="o">=</span> <span class="p">(</span><span class="mf">0.093593</span> <span class="o">+</span> <span class="mf">2.491030</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">1.453387</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">+</span> <span class="mf">0.239280</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span><span class="o">+</span><span class="mf">0.013273</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span>
+    <span class="n">tsil3</span> <span class="o">=</span> <span class="p">(</span><span class="mf">0.357331</span> <span class="o">-</span> <span class="mf">6.883382</span><span class="o">*</span><span class="n">t</span> <span class="o">+</span> <span class="mf">3.239407</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">0.198182</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span> <span class="o">-</span> <span class="mf">0.121949</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span><span class="o">**</span><span class="mi">2</span>
+    <span class="n">tsil4</span> <span class="o">=</span> <span class="p">(</span><span class="mf">0.022567</span> <span class="o">+</span> <span class="mf">7.169214</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">1.884278</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">0.728088</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span><span class="o">+</span><span class="mf">0.309664</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span><span class="o">**</span><span class="mi">3</span>
+    <span class="n">tsil5</span> <span class="o">=</span> <span class="p">(</span><span class="o">-</span><span class="mf">0.065599</span> <span class="o">-</span> <span class="mf">2.173130</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">0.305525</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">+</span> <span class="mf">0.839291</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span> <span class="o">-</span> <span class="mf">0.223389</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span><span class="o">**</span><span class="mi">4</span>
+    <span class="n">tsil6</span> <span class="o">=</span> <span class="p">(</span><span class="mf">0.012188</span> <span class="o">+</span> <span class="mf">0.216324</span><span class="o">*</span><span class="n">t</span> <span class="o">+</span> <span class="mf">0.133118</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">t</span> <span class="o">-</span> <span class="mf">0.153598</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">3</span><span class="o">+</span><span class="mf">0.036469</span><span class="o">*</span><span class="n">t</span><span class="o">**</span><span class="mi">4</span><span class="p">)</span><span class="o">/</span><span class="n">l</span><span class="o">**</span><span class="mi">5</span>
+    <span class="n">asilicate10</span> <span class="o">=</span> <span class="p">(</span><span class="n">tsil1</span> <span class="o">+</span> <span class="n">tsil2</span> <span class="o">+</span> <span class="n">tsil3</span> <span class="o">+</span> <span class="n">tsil4</span> <span class="o">+</span> <span class="n">tsil5</span> <span class="o">+</span> <span class="n">tsil6</span><span class="p">)</span><span class="o">*</span><span class="n">t</span><span class="o">*</span><span class="n">l</span><span class="o">**</span><span class="p">(</span><span class="o">-</span><span class="mf">0.323043</span><span class="p">)</span>
+
+    <span class="k">return</span><span class="p">(</span><span class="n">asilicate10</span><span class="p">)</span></div>
+
+
+<div class="viewcode-block" id="get_dust">
+<a class="viewcode-back" href="../../../sed.html#progenitors.sed.dust.get_dust">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">get_dust</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">p</span><span class="p">,</span> <span class="n">model</span><span class="o">=</span><span class="s1">'g2'</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Dust opacity curve A(lambda). `x` wavelength (Angstrom), `p` tau_V (scalar or length-1 array). `model`: g2, s2, g10, s10."""</span>
+    <span class="k">if</span> <span class="n">model</span><span class="o">==</span><span class="s1">'g2'</span><span class="p">:</span> <span class="n">dust</span> <span class="o">=</span> <span class="n">get_avg2</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">p</span><span class="p">)</span>
+    <span class="k">elif</span> <span class="n">model</span><span class="o">==</span><span class="s1">'s2'</span><span class="p">:</span> <span class="n">dust</span> <span class="o">=</span> <span class="n">get_avs2</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">p</span><span class="p">)</span>
+    <span class="k">elif</span> <span class="n">model</span><span class="o">==</span><span class="s1">'g10'</span><span class="p">:</span> <span class="n">dust</span> <span class="o">=</span> <span class="n">get_avg10</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">p</span><span class="p">)</span>
+    <span class="k">elif</span> <span class="n">model</span><span class="o">==</span><span class="s1">'s10'</span><span class="p">:</span> <span class="n">dust</span> <span class="o">=</span> <span class="n">get_avs10</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">p</span><span class="p">)</span>
+
+    <span class="n">dust</span><span class="p">[</span><span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">dust</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">)]</span> <span class="o">=</span> <span class="mi">0</span>
+
+    <span class="k">return</span><span class="p">(</span><span class="n">dust</span><span class="p">)</span></div>
+
+
+<div class="viewcode-block" id="get_rsg">
+<a class="viewcode-back" href="../../../sed.html#progenitors.sed.dust.get_rsg">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">get_rsg</span><span class="p">(</span><span class="n">scale</span><span class="p">,</span> <span class="n">temp</span><span class="p">,</span> <span class="n">model</span><span class="o">=</span><span class="s1">'10'</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""RSG spectrum in flam (erg/s/cm2/AA), scaled to luminosity `scale` (Lsun) at temperature `temp` (K). Only model='10' is loaded."""</span>
+    <span class="k">if</span> <span class="n">model</span><span class="o">==</span><span class="s1">'10'</span><span class="p">:</span> <span class="n">flux</span><span class="o">=</span><span class="n">rsg_10</span><span class="p">(</span><span class="n">wavelength</span><span class="p">,</span> <span class="n">temp</span><span class="p">)</span>
+    <span class="k">elif</span> <span class="n">model</span><span class="o">==</span><span class="s1">'05'</span><span class="p">:</span> <span class="n">flux</span><span class="o">=</span><span class="n">rsg_05</span><span class="p">(</span><span class="n">wavelength</span><span class="p">,</span> <span class="n">temp</span><span class="p">)</span>
+    <span class="k">elif</span> <span class="n">model</span><span class="o">==</span><span class="s1">'0_5'</span><span class="p">:</span> <span class="n">flux</span><span class="o">=</span><span class="n">rsg_0_5</span><span class="p">(</span><span class="n">wavelength</span><span class="p">,</span> <span class="n">temp</span><span class="p">)</span>
+    <span class="k">elif</span> <span class="n">model</span><span class="o">==</span><span class="s1">'00'</span><span class="p">:</span> <span class="n">flux</span><span class="o">=</span><span class="n">rsg_00</span><span class="p">(</span><span class="n">wavelength</span><span class="p">,</span> <span class="n">temp</span><span class="p">)</span>
+
+    <span class="n">normalize</span> <span class="o">=</span> <span class="n">simps</span><span class="p">(</span><span class="n">flux</span><span class="p">,</span> <span class="n">x</span><span class="o">=</span><span class="n">wavelength</span><span class="p">)</span>
+    <span class="c1"># Renormalize the RSG spectrum so it's in units of erg/s/cm2/angstrom for</span>
+    <span class="c1"># synphot to interpret</span>
+    <span class="n">flux</span> <span class="o">=</span> <span class="n">scale</span> <span class="o">*</span> <span class="n">FLUX_SCALE</span> <span class="o">*</span> <span class="n">flux</span><span class="o">/</span><span class="n">normalize</span>
+
+    <span class="k">return</span><span class="p">(</span><span class="n">flux</span><span class="p">)</span></div>
+
+
+<div class="viewcode-block" id="get_bb_lum">
+<a class="viewcode-back" href="../../../sed.html#progenitors.sed.dust.get_bb_lum">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">get_bb_lum</span><span class="p">(</span><span class="n">p</span><span class="p">,</span> <span class="n">rsg_model</span><span class="o">=</span><span class="s1">'10'</span><span class="p">,</span> <span class="n">dust_model</span><span class="o">=</span><span class="s1">'g2'</span><span class="p">,</span> <span class="n">sptype</span><span class="o">=</span><span class="s1">'all'</span><span class="p">,</span> <span class="n">masked</span><span class="o">=</span><span class="kc">True</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Blackbody luminosity (Lsun) for dust component. p = [tau_V, scale, Teff, Tdust]. sptype: 'all'|'i' (intrinsic)."""</span>
+    <span class="n">w</span> <span class="o">=</span> <span class="n">wavelength</span>
+    <span class="n">flux</span> <span class="o">=</span> <span class="n">get_rsg</span><span class="p">(</span><span class="n">p</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">p</span><span class="p">[</span><span class="mi">2</span><span class="p">],</span> <span class="n">model</span><span class="o">=</span><span class="n">rsg_model</span><span class="p">)</span>
+
+    <span class="k">if</span> <span class="n">masked</span> <span class="ow">and</span> <span class="nb">len</span><span class="p">(</span><span class="n">w</span><span class="p">)</span> <span class="o">!=</span> <span class="mi">5157</span><span class="p">:</span>
+        <span class="n">mask</span> <span class="o">=</span> <span class="p">(</span><span class="n">wavelength</span> <span class="o">&gt;</span> <span class="n">WAVE_MASK_MIN_AA</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">wavelength</span> <span class="o">&lt;</span> <span class="n">WAVE_MASK_MAX_AA</span><span class="p">)</span>
+        <span class="n">kappa</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">loadtxt</span><span class="p">(</span><span class="n">dustdir</span><span class="o">+</span><span class="s1">'dust01_trans.dat'</span><span class="p">)</span>
+        <span class="n">w</span> <span class="o">=</span> <span class="n">w</span><span class="p">[</span><span class="n">mask</span><span class="p">]</span>
+        <span class="n">flux</span> <span class="o">=</span> <span class="n">flux</span><span class="p">[</span><span class="n">mask</span><span class="p">]</span>
+        <span class="n">kappa</span> <span class="o">=</span> <span class="n">kappa</span><span class="p">[</span><span class="n">mask</span><span class="p">]</span>
+
+    <span class="k">if</span> <span class="n">sptype</span><span class="o">==</span><span class="s1">'i'</span> <span class="ow">or</span> <span class="n">sptype</span><span class="o">==</span><span class="s1">'intrinsic'</span><span class="p">:</span>
+        <span class="n">sp</span> <span class="o">=</span> <span class="n">S</span><span class="o">.</span><span class="n">ArraySpectrum</span><span class="p">(</span><span class="n">w</span><span class="p">,</span> <span class="n">flux</span><span class="p">,</span> <span class="n">fluxunits</span><span class="o">=</span><span class="s1">'flam'</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">sp</span>
+
+    <span class="n">a_dust</span> <span class="o">=</span> <span class="n">get_dust</span><span class="p">(</span><span class="n">w</span><span class="p">,</span> <span class="n">p</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">model</span><span class="o">=</span><span class="n">dust_model</span><span class="p">)</span>
+    <span class="n">obsflux</span> <span class="o">=</span> <span class="n">flux</span> <span class="o">*</span> <span class="mi">10</span><span class="o">**</span><span class="p">(</span><span class="o">-</span><span class="mf">0.4</span><span class="o">*</span><span class="n">a_dust</span><span class="p">)</span>
+    <span class="n">bb_scale</span> <span class="o">=</span> <span class="n">simps</span><span class="p">(</span><span class="n">flux</span><span class="o">-</span><span class="n">obsflux</span><span class="p">,</span> <span class="n">x</span><span class="o">=</span><span class="n">w</span><span class="p">)</span>
+
+    <span class="n">bb</span> <span class="o">=</span> <span class="n">kappa</span> <span class="o">*</span> <span class="p">(</span><span class="n">w</span><span class="o">*</span><span class="mf">1.0e-5</span><span class="p">)</span><span class="o">**-</span><span class="mi">5</span> <span class="o">*</span> <span class="mf">1.0</span><span class="o">/</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="mf">143843215.0</span><span class="o">/</span><span class="p">(</span><span class="n">w</span><span class="o">*</span><span class="n">p</span><span class="p">[</span><span class="mi">3</span><span class="p">]))</span><span class="o">-</span><span class="mf">1.0</span><span class="p">)</span>
+    <span class="c1"># We also need to renormalize the bb flux.  The fraction of total luminosity</span>
+    <span class="c1"># in the bb part of the spectrum is "scale".  So here we can simply multiply</span>
+    <span class="c1"># by p[1] * FLUX_SCALE</span>
+    <span class="n">normalize_bb</span> <span class="o">=</span> <span class="n">simps</span><span class="p">(</span><span class="n">bb</span><span class="p">,</span> <span class="n">x</span><span class="o">=</span><span class="n">w</span><span class="p">)</span>
+    <span class="n">bb</span> <span class="o">=</span> <span class="n">bb_scale</span> <span class="o">*</span> <span class="n">bb</span> <span class="o">/</span> <span class="n">normalize_bb</span>
+
+    <span class="k">return</span><span class="p">(</span><span class="n">simps</span><span class="p">(</span><span class="n">bb</span><span class="p">,</span> <span class="n">x</span><span class="o">=</span><span class="n">w</span><span class="p">)</span><span class="o">/</span><span class="n">FLUX_SCALE</span><span class="p">)</span></div>
+
+
+<div class="viewcode-block" id="get_ext_bb">
+<a class="viewcode-back" href="../../../sed.html#progenitors.sed.dust.get_ext_bb">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">get_ext_bb</span><span class="p">(</span><span class="n">p</span><span class="p">,</span> <span class="n">rsg_model</span><span class="o">=</span><span class="s1">'10'</span><span class="p">,</span> <span class="n">dust_model</span><span class="o">=</span><span class="s1">'g2'</span><span class="p">,</span> <span class="n">sptype</span><span class="o">=</span><span class="s1">'all'</span><span class="p">,</span> <span class="n">masked</span><span class="o">=</span><span class="kc">True</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Star+dust SED: p = [tau_V, Lsol, Teff, Tdust]. Returns ArraySpectrum; sptype: 'all'|'i'|'s'|'b'."""</span>
+    <span class="n">w</span> <span class="o">=</span> <span class="n">wavelength</span>
+    <span class="n">flux</span> <span class="o">=</span> <span class="n">get_rsg</span><span class="p">(</span><span class="n">p</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">p</span><span class="p">[</span><span class="mi">2</span><span class="p">],</span> <span class="n">model</span><span class="o">=</span><span class="n">rsg_model</span><span class="p">)</span>
+
+    <span class="k">if</span> <span class="n">masked</span> <span class="ow">and</span> <span class="nb">len</span><span class="p">(</span><span class="n">w</span><span class="p">)</span><span class="o">!=</span><span class="mi">5157</span><span class="p">:</span>
+        <span class="n">mask</span> <span class="o">=</span> <span class="p">(</span><span class="n">wavelength</span> <span class="o">&gt;</span> <span class="n">WAVE_MASK_MIN_AA</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">wavelength</span> <span class="o">&lt;</span> <span class="n">WAVE_MASK_MAX_AA</span><span class="p">)</span>
+        <span class="n">kappa</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">loadtxt</span><span class="p">(</span><span class="n">dustdir</span><span class="o">+</span><span class="s1">'dust01_trans.dat'</span><span class="p">)</span>
+        <span class="n">w</span> <span class="o">=</span> <span class="n">w</span><span class="p">[</span><span class="n">mask</span><span class="p">]</span>
+        <span class="n">flux</span> <span class="o">=</span> <span class="n">flux</span><span class="p">[</span><span class="n">mask</span><span class="p">]</span>
+        <span class="n">kappa</span> <span class="o">=</span> <span class="n">kappa</span><span class="p">[</span><span class="n">mask</span><span class="p">]</span>
+
+    <span class="k">if</span> <span class="n">sptype</span><span class="o">==</span><span class="s1">'i'</span> <span class="ow">or</span> <span class="n">sptype</span><span class="o">==</span><span class="s1">'intrinsic'</span><span class="p">:</span>
+        <span class="n">sp</span> <span class="o">=</span> <span class="n">S</span><span class="o">.</span><span class="n">ArraySpectrum</span><span class="p">(</span><span class="n">w</span><span class="p">,</span> <span class="n">flux</span><span class="p">,</span> <span class="n">fluxunits</span><span class="o">=</span><span class="s1">'flam'</span><span class="p">)</span>
+        <span class="k">return</span><span class="p">(</span><span class="n">sp</span><span class="p">)</span>
+
+    <span class="n">a_dust</span> <span class="o">=</span> <span class="n">get_dust</span><span class="p">(</span><span class="n">w</span><span class="p">,</span> <span class="n">p</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">model</span><span class="o">=</span><span class="n">dust_model</span><span class="p">)</span>
+    <span class="n">obsflux</span> <span class="o">=</span> <span class="n">flux</span> <span class="o">*</span> <span class="mi">10</span><span class="o">**</span><span class="p">(</span><span class="o">-</span><span class="mf">0.4</span><span class="o">*</span><span class="n">a_dust</span><span class="p">)</span>
+    <span class="n">bb_scale</span> <span class="o">=</span> <span class="n">simps</span><span class="p">(</span><span class="n">flux</span><span class="o">-</span><span class="n">obsflux</span><span class="p">,</span> <span class="n">x</span><span class="o">=</span><span class="n">w</span><span class="p">)</span>
+
+    <span class="k">if</span> <span class="n">sptype</span><span class="o">==</span><span class="s1">'s'</span> <span class="ow">or</span> <span class="n">sptype</span><span class="o">==</span><span class="s1">'star'</span><span class="p">:</span>
+        <span class="n">sp</span> <span class="o">=</span> <span class="n">S</span><span class="o">.</span><span class="n">ArraySpectrum</span><span class="p">(</span><span class="n">w</span><span class="p">,</span> <span class="n">obsflux</span><span class="p">,</span> <span class="n">fluxunits</span><span class="o">=</span><span class="s1">'flam'</span><span class="p">)</span>
+        <span class="k">return</span><span class="p">(</span><span class="n">sp</span><span class="p">)</span>
+
+    <span class="n">bb</span> <span class="o">=</span> <span class="n">kappa</span> <span class="o">*</span> <span class="p">(</span><span class="n">w</span><span class="o">*</span><span class="mf">1.0e-5</span><span class="p">)</span><span class="o">**-</span><span class="mi">5</span> <span class="o">*</span> <span class="mf">1.0</span><span class="o">/</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="mf">143843215.0</span><span class="o">/</span><span class="p">(</span><span class="n">w</span><span class="o">*</span><span class="n">p</span><span class="p">[</span><span class="mi">3</span><span class="p">]))</span><span class="o">-</span><span class="mf">1.0</span><span class="p">)</span>
+    <span class="c1"># We also need to renormalize the bb flux.  The fraction of total luminosity</span>
+    <span class="c1"># in the bb part of the spectrum is "scale".  So here we can simply multiply</span>
+    <span class="c1"># by p[1] * FLUX_SCALE</span>
+    <span class="n">normalize_bb</span> <span class="o">=</span> <span class="n">simps</span><span class="p">(</span><span class="n">bb</span><span class="p">,</span> <span class="n">x</span><span class="o">=</span><span class="n">w</span><span class="p">)</span>
+    <span class="n">bb</span> <span class="o">=</span> <span class="n">bb_scale</span> <span class="o">*</span> <span class="n">bb</span> <span class="o">/</span> <span class="n">normalize_bb</span>
+
+    <span class="k">if</span> <span class="n">sptype</span><span class="o">==</span><span class="s1">'b'</span> <span class="ow">or</span> <span class="n">sptype</span><span class="o">==</span><span class="s1">'bb'</span> <span class="ow">or</span> <span class="n">sptype</span><span class="o">==</span><span class="s1">'dust'</span> <span class="ow">or</span> <span class="n">sptype</span><span class="o">==</span><span class="s1">'blackbody'</span><span class="p">:</span>
+        <span class="n">sp</span> <span class="o">=</span> <span class="n">S</span><span class="o">.</span><span class="n">ArraySpectrum</span><span class="p">(</span><span class="n">w</span><span class="p">,</span> <span class="n">bb</span><span class="p">,</span> <span class="n">fluxunits</span><span class="o">=</span><span class="s1">'flam'</span><span class="p">)</span>
+    <span class="k">elif</span> <span class="n">sptype</span><span class="o">==</span><span class="s1">'ss'</span> <span class="ow">or</span> <span class="n">sptype</span><span class="o">==</span><span class="s1">'scaled_star'</span><span class="p">:</span>
+        <span class="n">sp</span> <span class="o">=</span> <span class="n">S</span><span class="o">.</span><span class="n">ArraySpectrum</span><span class="p">(</span><span class="n">w</span><span class="p">,</span> <span class="n">obsflux</span><span class="p">,</span> <span class="n">fluxunits</span><span class="o">=</span><span class="s1">'flam'</span><span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">sp</span> <span class="o">=</span> <span class="n">S</span><span class="o">.</span><span class="n">ArraySpectrum</span><span class="p">(</span><span class="n">w</span><span class="p">,</span> <span class="n">obsflux</span> <span class="o">+</span> <span class="n">bb</span><span class="p">,</span> <span class="n">fluxunits</span><span class="o">=</span><span class="s1">'flam'</span><span class="p">)</span>
+        <span class="n">mask</span> <span class="o">=</span> <span class="n">sp</span><span class="o">.</span><span class="n">flux</span> <span class="o">&lt;</span> <span class="mi">0</span>
+
+    <span class="k">if</span> <span class="n">sptype</span><span class="o">==</span><span class="s1">'all'</span><span class="p">:</span>
+        <span class="n">Lsol</span> <span class="o">=</span> <span class="n">simps</span><span class="p">(</span><span class="n">sp</span><span class="o">.</span><span class="n">flux</span><span class="p">,</span> <span class="n">x</span><span class="o">=</span><span class="n">sp</span><span class="o">.</span><span class="n">wave</span><span class="p">)</span><span class="o">*</span><span class="mi">4</span><span class="o">*</span><span class="n">np</span><span class="o">.</span><span class="n">pi</span><span class="o">*</span><span class="p">(</span><span class="mi">10</span><span class="o">*</span><span class="mf">3.08568025e18</span><span class="p">)</span><span class="o">**</span><span class="mi">2</span><span class="o">/</span><span class="p">(</span><span class="mf">3.839e33</span><span class="p">)</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="k">assert</span> <span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">((</span><span class="n">Lsol</span><span class="o">-</span><span class="n">p</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span><span class="o">/</span><span class="n">p</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span> <span class="o">&lt;</span> <span class="mf">3.0e-2</span>
+        <span class="k">except</span> <span class="ne">AssertionError</span><span class="p">:</span>
+            <span class="nb">print</span><span class="p">(</span><span class="n">p</span><span class="p">)</span>
+            <span class="nb">print</span><span class="p">(</span><span class="n">Lsol</span><span class="p">)</span>
+            <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">((</span><span class="n">Lsol</span><span class="o">-</span><span class="n">p</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span><span class="o">/</span><span class="n">p</span><span class="p">[</span><span class="mi">1</span><span class="p">]))</span>
+            <span class="nb">print</span><span class="p">(</span><span class="n">rsg_model</span><span class="p">,</span> <span class="n">dust_model</span><span class="p">,</span> <span class="n">masked</span><span class="p">)</span>
+            <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">()</span>
+
+    <span class="k">return</span><span class="p">(</span><span class="n">sp</span><span class="p">)</span></div>
+
+
+<div class="viewcode-block" id="get_rv">
+<a class="viewcode-back" href="../../../sed.html#progenitors.sed.dust.get_rv">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">get_rv</span><span class="p">(</span><span class="n">p</span><span class="p">,</span> <span class="n">rsg_model</span><span class="o">=</span><span class="s1">'10'</span><span class="p">,</span> <span class="n">dust_model</span><span class="o">=</span><span class="s1">'g2'</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Stub: computes dust/RSG components but does not return a value. Reserved for future R(V) or related quantity."""</span>
+    <span class="n">w</span> <span class="o">=</span> <span class="n">wavelength</span>
+    <span class="n">flux</span> <span class="o">=</span> <span class="n">get_rsg</span><span class="p">(</span><span class="n">p</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">p</span><span class="p">[</span><span class="mi">2</span><span class="p">],</span> <span class="n">model</span><span class="o">=</span><span class="n">rsg_model</span><span class="p">)</span>
+
+    <span class="n">mask</span> <span class="o">=</span> <span class="p">(</span><span class="n">wavelength</span> <span class="o">&gt;</span> <span class="n">WAVE_MASK_MIN_AA</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">wavelength</span> <span class="o">&lt;</span> <span class="n">WAVE_MASK_MAX_AA</span><span class="p">)</span>
+    <span class="n">kappa</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">loadtxt</span><span class="p">(</span><span class="n">dustdir</span><span class="o">+</span><span class="s1">'dust01_trans.dat'</span><span class="p">)</span>
+    <span class="n">w</span> <span class="o">=</span> <span class="n">w</span><span class="p">[</span><span class="n">mask</span><span class="p">]</span>
+    <span class="n">flux</span> <span class="o">=</span> <span class="n">flux</span><span class="p">[</span><span class="n">mask</span><span class="p">]</span>
+    <span class="n">kappa</span> <span class="o">=</span> <span class="n">kappa</span><span class="p">[</span><span class="n">mask</span><span class="p">]</span>
+
+    <span class="n">a_dust</span> <span class="o">=</span> <span class="n">get_dust</span><span class="p">(</span><span class="n">w</span><span class="p">,</span> <span class="n">p</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">model</span><span class="o">=</span><span class="n">dust_model</span><span class="p">)</span>
+    <span class="n">obsflux</span> <span class="o">=</span> <span class="n">flux</span> <span class="o">*</span> <span class="mi">10</span><span class="o">**</span><span class="p">(</span><span class="o">-</span><span class="mf">0.4</span><span class="o">*</span><span class="n">a_dust</span><span class="p">)</span>
+    <span class="n">bb_scale</span> <span class="o">=</span> <span class="n">simps</span><span class="p">(</span><span class="n">flux</span><span class="o">-</span><span class="n">obsflux</span><span class="p">,</span> <span class="n">x</span><span class="o">=</span><span class="n">w</span><span class="p">)</span>
+    <span class="k">return</span> <span class="kc">None</span></div>
+
+
+<div class="viewcode-block" id="get_new_rsg">
+<a class="viewcode-back" href="../../../sed.html#progenitors.sed.dust.get_new_rsg">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">get_new_rsg</span><span class="p">(</span><span class="n">p</span><span class="p">,</span> <span class="n">rsg_model</span><span class="o">=</span><span class="s1">'2'</span><span class="p">,</span> <span class="n">dust_model</span><span class="o">=</span><span class="s1">'sil'</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Interpolated RSG+dust spectrum from precomputed grid. p = [tau, lum, teff, tdust]. Returns ArraySpectrum in flam."""</span>
+    <span class="n">tau</span> <span class="o">=</span> <span class="n">p</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+    <span class="n">lum</span> <span class="o">=</span> <span class="n">p</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
+    <span class="n">teff</span> <span class="o">=</span> <span class="n">p</span><span class="p">[</span><span class="mi">2</span><span class="p">]</span>
+    <span class="n">tdust</span> <span class="o">=</span> <span class="n">p</span><span class="p">[</span><span class="mi">3</span><span class="p">]</span>
+
+    <span class="n">file</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">_sed_root</span><span class="p">,</span> <span class="s1">'data'</span><span class="p">,</span> <span class="s1">'interpolate'</span><span class="p">,</span> <span class="sa">f</span><span class="s1">'rsg_</span><span class="si">{</span><span class="n">dust_model</span><span class="si">}</span><span class="s1">_s</span><span class="si">{</span><span class="n">rsg_model</span><span class="si">}</span><span class="s1">_fullgrid.pkl'</span><span class="p">)</span>
+    <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="n">file</span><span class="p">,</span> <span class="s1">'rb'</span><span class="p">)</span> <span class="k">as</span> <span class="n">f</span><span class="p">:</span>
+        <span class="n">models</span> <span class="o">=</span> <span class="n">update_interpolator</span><span class="p">(</span><span class="n">pickle</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">f</span><span class="p">))</span>
+
+    <span class="n">wavelengths</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linspace</span><span class="p">(</span><span class="mi">2000</span><span class="p">,</span> <span class="mi">100000</span><span class="p">,</span> <span class="mi">5000</span><span class="p">)</span>
+    <span class="n">flux</span> <span class="o">=</span> <span class="n">models</span><span class="p">((</span><span class="n">wavelengths</span><span class="p">,</span> <span class="n">tau</span><span class="p">,</span> <span class="n">lum</span><span class="p">,</span> <span class="n">teff</span><span class="p">,</span> <span class="n">tdust</span><span class="p">))</span>
+
+    <span class="n">sp</span> <span class="o">=</span> <span class="n">S</span><span class="o">.</span><span class="n">ArraySpectrum</span><span class="p">(</span><span class="n">wavelengths</span><span class="p">,</span> <span class="n">flux</span><span class="p">,</span> <span class="n">waveunits</span><span class="o">=</span><span class="s1">'angstrom'</span><span class="p">,</span> <span class="n">fluxunits</span><span class="o">=</span><span class="s1">'flam'</span><span class="p">)</span>
+
+    <span class="k">return</span><span class="p">(</span><span class="n">sp</span><span class="p">)</span></div>
+
+
+</pre></div>
+
+          </div>
+          
+        </div>
+      </div>
+      <div class="sphinxsidebar" role="navigation" aria-label="Main">
+        <div class="sphinxsidebarwrapper">
+<h3><a href="../../../index.html">Table of Contents</a></h3>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../sed.html">SED module (progenitors.sed)</a></li>
+</ul>
+<div class="relations">
+<h3>Related Topics</h3>
+<ul>
+  <li><a href="../../../index.html">Documentation overview</a><ul>
+  <li><a href="../../index.html">Module code</a><ul>
+  </ul></li>
+  </ul></li>
+</ul>
+</div>
+<search id="searchbox" style="display: none" role="search">
+  <h3 id="searchlabel">Quick search</h3>
+    <div class="searchformwrapper">
+    <form class="search" action="../../../search.html" method="get">
+      <input type="text" name="q" aria-labelledby="searchlabel" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"/>
+      <input type="submit" value="Go" />
+    </form>
+    </div>
+</search>
+<script>document.getElementById('searchbox').style.display = "block"</script>
+        </div>
+      </div>
+      <div class="clearer"></div>
+    </div>
+    <div class="footer">
+      &#169;Progenitors package authors.
+      
+      |
+      Powered by <a href="https://www.sphinx-doc.org/">Sphinx 9.2.0</a>
+      &amp; <a href="https://alabaster.readthedocs.io">Alabaster 1.0.0</a>
+      
+    </div>
+
+    
+
+    
+  </body>
+</html>

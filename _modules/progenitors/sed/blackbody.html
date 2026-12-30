@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+
+<html lang="en" data-content_root="../../../">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>progenitors.sed.blackbody &#8212; progenitors 0.1.0+g364bbb5 documentation</title>
+    <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=5ecbeea2" />
+    <link rel="stylesheet" type="text/css" href="../../../_static/basic.css?v=b08954a9" />
+    <link rel="stylesheet" type="text/css" href="../../../_static/alabaster.css?v=27fed22d" />
+    <script src="../../../_static/documentation_options.js?v=b5ac1126"></script>
+    <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
+    <script src="../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <link rel="index" title="Index" href="../../../genindex.html" />
+    <link rel="search" title="Search" href="../../../search.html" />
+   
+  <link rel="stylesheet" href="../../../_static/custom.css" type="text/css" />
+  
+
+  
+  
+
+  </head><body>
+  
+
+    <div class="document">
+      <div class="documentwrapper">
+        <div class="bodywrapper">
+          
+
+          <div class="body" role="main">
+            
+  <h1>Source code for progenitors.sed.blackbody</h1><div class="highlight"><pre>
+<span></span><span class="sd">"""</span>
+<span class="sd">Blackbody spectra and magnitudes from the Planck function.</span>
+
+<span class="sd">A blackbody of luminosity L at distance d has</span>
+<span class="sd">F_lambda = L / (4 pi d^2) * pi B_lambda(T) / (sigma T^4), so its scale follows</span>
+<span class="sd">from L alone and no numerical normalization is needed.</span>
+<span class="sd">"""</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">astropy</span><span class="w"> </span><span class="kn">import</span> <span class="n">constants</span> <span class="k">as</span> <span class="n">const</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">.bandpasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">SPEED_OF_LIGHT</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.constants</span><span class="w"> </span><span class="kn">import</span> <span class="n">SOLAR_FLUX_10PC</span>
+
+<span class="c1"># Second radiation constant hc/k in Angstrom K</span>
+<span class="n">HC_K</span> <span class="o">=</span> <span class="p">(</span><span class="n">const</span><span class="o">.</span><span class="n">h</span> <span class="o">*</span> <span class="n">const</span><span class="o">.</span><span class="n">c</span> <span class="o">/</span> <span class="n">const</span><span class="o">.</span><span class="n">k_B</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="s1">'Angstrom K'</span><span class="p">)</span><span class="o">.</span><span class="n">value</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_scaled_flux</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">temp</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Flux divided by exp(-x0), and x0, the smallest hc/(lambda k T)."""</span>
+    <span class="n">x</span> <span class="o">=</span> <span class="n">HC_K</span> <span class="o">/</span> <span class="p">(</span><span class="n">wave</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">temp</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">)[</span><span class="o">...</span><span class="p">,</span> <span class="kc">None</span><span class="p">])</span>
+    <span class="n">x0</span> <span class="o">=</span> <span class="n">x</span><span class="o">.</span><span class="n">min</span><span class="p">(</span><span class="n">axis</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>
+    <span class="n">flux</span> <span class="o">=</span> <span class="p">(</span><span class="mf">15.0</span> <span class="o">/</span> <span class="n">np</span><span class="o">.</span><span class="n">pi</span><span class="o">**</span><span class="mi">4</span> <span class="o">*</span> <span class="n">SOLAR_FLUX_10PC</span> <span class="o">/</span> <span class="n">wave</span> <span class="o">*</span> <span class="n">x</span><span class="o">**</span><span class="mi">4</span>
+            <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="n">x0</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">-</span> <span class="n">x</span><span class="p">)</span> <span class="o">/</span> <span class="o">-</span><span class="n">np</span><span class="o">.</span><span class="n">expm1</span><span class="p">(</span><span class="o">-</span><span class="n">x</span><span class="p">))</span>
+    <span class="k">return</span> <span class="n">flux</span><span class="p">,</span> <span class="n">x0</span>
+
+
+<div class="viewcode-block" id="blackbody_flux">
+<a class="viewcode-back" href="../../../sed.html#progenitors.sed.blackbody.blackbody_flux">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">blackbody_flux</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">temp</span><span class="p">,</span> <span class="n">lum</span><span class="o">=</span><span class="mf">0.0</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""</span>
+<span class="sd">    Flux of a blackbody at 10 pc in erg/s/cm^2/Angstrom.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    wave : ndarray</span>
+<span class="sd">        Wavelength in Angstrom.</span>
+<span class="sd">    temp : float or ndarray</span>
+<span class="sd">        Temperature in K; an array adds a leading axis to the result.</span>
+<span class="sd">    lum : float</span>
+<span class="sd">        log10 of the bolometric luminosity in Lsun.</span>
+<span class="sd">    """</span>
+    <span class="n">flux</span><span class="p">,</span> <span class="n">x0</span> <span class="o">=</span> <span class="n">_scaled_flux</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">),</span> <span class="n">temp</span><span class="p">)</span>
+    <span class="k">return</span> <span class="mf">10.0</span><span class="o">**</span><span class="n">lum</span> <span class="o">*</span> <span class="n">flux</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="o">-</span><span class="n">x0</span><span class="p">)[</span><span class="o">...</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span></div>
+
+
+
+<div class="viewcode-block" id="blackbody_magnitudes">
+<a class="viewcode-back" href="../../../sed.html#progenitors.sed.blackbody.blackbody_magnitudes">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">blackbody_magnitudes</span><span class="p">(</span><span class="n">temp</span><span class="p">,</span> <span class="n">band_wave</span><span class="p">,</span> <span class="n">band_trans</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""</span>
+<span class="sd">    Absolute AB magnitude of a 1 Lsun blackbody through a bandpass.</span>
+
+<span class="sd">    The Wien exponential is taken out before integrating, so the result is</span>
+<span class="sd">    finite even where the flux itself would underflow to zero.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    temp : float or ndarray</span>
+<span class="sd">        Temperature in K.</span>
+<span class="sd">    band_wave, band_trans : ndarray</span>
+<span class="sd">        Photon-counting throughput curve, wavelength in Angstrom.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">temp</span><span class="p">)</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s1">'blackbody temperature must be positive'</span><span class="p">)</span>
+    <span class="n">good</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">band_trans</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
+    <span class="n">lo</span><span class="p">,</span> <span class="n">hi</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="n">good</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">-</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="nb">min</span><span class="p">(</span><span class="n">good</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">+</span> <span class="mi">2</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">band_wave</span><span class="p">))</span>
+    <span class="n">band_wave</span><span class="p">,</span> <span class="n">band_trans</span> <span class="o">=</span> <span class="n">band_wave</span><span class="p">[</span><span class="n">lo</span><span class="p">:</span><span class="n">hi</span><span class="p">],</span> <span class="n">band_trans</span><span class="p">[</span><span class="n">lo</span><span class="p">:</span><span class="n">hi</span><span class="p">]</span>
+    <span class="c1"># Broad filters with few samples need extra points to follow the spectrum</span>
+    <span class="n">wave</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">union1d</span><span class="p">(</span><span class="n">band_wave</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">geomspace</span><span class="p">(</span><span class="n">band_wave</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">band_wave</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">],</span> <span class="mi">1000</span><span class="p">))</span>
+    <span class="n">wave</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">clip</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">band_wave</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">band_wave</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">])</span>
+    <span class="n">trans</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">interp</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">band_wave</span><span class="p">,</span> <span class="n">band_trans</span><span class="p">)</span>
+    <span class="n">flux</span><span class="p">,</span> <span class="n">x0</span> <span class="o">=</span> <span class="n">_scaled_flux</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">temp</span><span class="p">)</span>
+    <span class="n">fnu</span> <span class="o">=</span> <span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">trapezoid</span><span class="p">(</span><span class="n">flux</span> <span class="o">*</span> <span class="n">trans</span> <span class="o">*</span> <span class="n">wave</span><span class="p">,</span> <span class="n">wave</span><span class="p">)</span>
+           <span class="o">/</span> <span class="p">(</span><span class="n">SPEED_OF_LIGHT</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">trapezoid</span><span class="p">(</span><span class="n">trans</span> <span class="o">/</span> <span class="n">wave</span><span class="p">,</span> <span class="n">wave</span><span class="p">)))</span>
+    <span class="k">return</span> <span class="o">-</span><span class="mf">2.5</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">log10</span><span class="p">(</span><span class="n">fnu</span><span class="p">)</span> <span class="o">-</span> <span class="mf">48.6</span> <span class="o">+</span> <span class="mf">2.5</span> <span class="o">/</span> <span class="n">np</span><span class="o">.</span><span class="n">log</span><span class="p">(</span><span class="mi">10</span><span class="p">)</span> <span class="o">*</span> <span class="n">x0</span></div>
+
+</pre></div>
+
+          </div>
+          
+        </div>
+      </div>
+      <div class="sphinxsidebar" role="navigation" aria-label="Main">
+        <div class="sphinxsidebarwrapper">
+<h3><a href="../../../index.html">Table of Contents</a></h3>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../sed.html">SED module (progenitors.sed)</a></li>
+</ul>
+<div class="relations">
+<h3>Related Topics</h3>
+<ul>
+  <li><a href="../../../index.html">Documentation overview</a><ul>
+  <li><a href="../../index.html">Module code</a><ul>
+  </ul></li>
+  </ul></li>
+</ul>
+</div>
+<search id="searchbox" style="display: none" role="search">
+  <h3 id="searchlabel">Quick search</h3>
+    <div class="searchformwrapper">
+    <form class="search" action="../../../search.html" method="get">
+      <input type="text" name="q" aria-labelledby="searchlabel" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"/>
+      <input type="submit" value="Go" />
+    </form>
+    </div>
+</search>
+<script>document.getElementById('searchbox').style.display = "block"</script>
+        </div>
+      </div>
+      <div class="clearer"></div>
+    </div>
+    <div class="footer">
+      &#169;Progenitors package authors.
+      
+      |
+      Powered by <a href="https://www.sphinx-doc.org/">Sphinx 9.2.0</a>
+      &amp; <a href="https://alabaster.readthedocs.io">Alabaster 1.0.0</a>
+      
+    </div>
+
+    
+
+    
+  </body>
+</html>

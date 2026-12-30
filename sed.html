@@ -1,0 +1,1055 @@
+<!DOCTYPE html>
+
+<html lang="en" data-content_root="./">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <title>SED module (progenitors.sed) &#8212; progenitors 0.1.0+g364bbb5 documentation</title>
+    <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=5ecbeea2" />
+    <link rel="stylesheet" type="text/css" href="_static/basic.css?v=b08954a9" />
+    <link rel="stylesheet" type="text/css" href="_static/alabaster.css?v=27fed22d" />
+    <script src="_static/documentation_options.js?v=b5ac1126"></script>
+    <script src="_static/doctools.js?v=fd6eb6e6"></script>
+    <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="prev" title="Progenitors" href="index.html" />
+   
+  <link rel="stylesheet" href="_static/custom.css" type="text/css" />
+  
+
+  
+  
+
+  </head><body>
+  
+
+    <div class="document">
+      <div class="documentwrapper">
+        <div class="bodywrapper">
+          
+
+          <div class="body" role="main">
+            
+  <section id="sed-module-progenitors-sed">
+<span id="sed"></span><h1>SED module (progenitors.sed)<a class="headerlink" href="#sed-module-progenitors-sed" title="Link to this heading">¶</a></h1>
+<p>SED fitting and plotting: fit stellar parameters from photometry using
+blackbodies, Pickles, PHOENIX, MIST, BPASS, or red supergiant models. Supports
+MCMC (emcee) and nested sampling (dynesty).</p>
+<p>The <code class="docutils literal notranslate"><span class="pre">phoenix</span></code> model uses BT-Settl templates at solar metallicity and
+log g = 4.5 from 2500 to 7000 K, so it is meant for dwarfs, not supergiants.
+Below about 3800 A its colors are less accurate.</p>
+<p>Curves for every HST (ACS, WFC3, WFPC2), JWST (NIRCam, MIRI), Roman and Euclid
+imaging filter are bundled, so <code class="docutils literal notranslate"><span class="pre">stsynphot</span></code> and <code class="docutils literal notranslate"><span class="pre">PANDEIA</span></code> are not needed for
+them. In a photometry file, set <code class="docutils literal notranslate"><span class="pre">mw_ebv</span></code> in the header to override the Milky
+Way reddening from the SFD map.</p>
+<section id="module-progenitors.sed.analysis">
+<span id="analysis-sed-fitter-emcee-dynesty"></span><h2>Analysis (sed_fitter, emcee, dynesty)<a class="headerlink" href="#module-progenitors.sed.analysis" title="Link to this heading">¶</a></h2>
+<p>SED fitter: infer stellar parameters from photometry.</p>
+<p>Compares input photometry to MIST tracks, blackbodies, Pickles SEDs, BPASS,
+and red supergiant models (Kilpatrick &amp; Foley 2018). Supports MCMC (emcee)
+and nested sampling (dynesty). Model fit parameter names are in
+progenitors.settings.sed_analysis.MODEL_FIT_PARAMS.</p>
+<dl class="py class">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter">
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">progenitors.sed.analysis.</span></span><span class="sig-name descname"><span class="pre">sed_fitter</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">verbose</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">interpolate</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter" title="Link to this definition">¶</a></dt>
+<dd><p>Bases: <a class="reference external" href="https://docs.python.org/3/library/functions.html#object" title="(in Python v3.14)"><code class="xref py py-class docutils literal notranslate"><span class="pre">object</span></code></a></p>
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.add_options">
+<span class="sig-name descname"><span class="pre">add_options</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">parser</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">usage</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.add_options"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.add_options" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.set_model_type">
+<span class="sig-name descname"><span class="pre">set_model_type</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">model_type</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">extinction</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">notau</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.set_model_type"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.set_model_type" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.inject_uniform_into_cdf">
+<span class="sig-name descname"><span class="pre">inject_uniform_into_cdf</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">arr1</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">arr2</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">cdf</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">seed</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.inject_uniform_into_cdf"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.inject_uniform_into_cdf" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.load_extinction">
+<span class="sig-name descname"><span class="pre">load_extinction</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">fromfile</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">''</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">val</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.load_extinction"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.load_extinction" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.extinction_law">
+<span class="sig-name descname"><span class="pre">extinction_law</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">wave</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">Av</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">Rv</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">deredden</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.extinction_law"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.extinction_law" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.get_ab_to_vega">
+<span class="sig-name descname"><span class="pre">get_ab_to_vega</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">bandpass</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.get_ab_to_vega"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.get_ab_to_vega" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.import_phottable">
+<span class="sig-name descname"><span class="pre">import_phottable</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">filename</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.import_phottable"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.import_phottable" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.load_rv">
+<span class="sig-name descname"><span class="pre">load_rv</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">inst_filts</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.load_rv"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.load_rv" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.load_blackbodies">
+<span class="sig-name descname"><span class="pre">load_blackbodies</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">phottable</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.load_blackbodies"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.load_blackbodies" title="Link to this definition">¶</a></dt>
+<dd><p>Blackbody magnitudes versus temperature, from the Planck function.</p>
+<p>Splines in log T hold absolute AB magnitudes for 1 Lsun, so luminosity
+is an exact offset and nothing needs to be stored between runs.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.load_models">
+<span class="sig-name descname"><span class="pre">load_models</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">phottable</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.load_models"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.load_models" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.import_pickles_file">
+<span class="sig-name descname"><span class="pre">import_pickles_file</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">filename</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.import_pickles_file"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.import_pickles_file" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.load_pickles_data">
+<span class="sig-name descname"><span class="pre">load_pickles_data</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.load_pickles_data"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.load_pickles_data" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.load_pickles">
+<span class="sig-name descname"><span class="pre">load_pickles</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">phottable</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.load_pickles"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.load_pickles" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.load_phoenix">
+<span class="sig-name descname"><span class="pre">load_phoenix</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">phottable</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.load_phoenix"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.load_phoenix" title="Link to this definition">¶</a></dt>
+<dd><p>Magnitudes of PHOENIX templates versus temperature.</p>
+<p>The bundled grid has dwarf gravity (log g = 4.5) and solar metallicity,
+and each template is normalized by its bolometric flux. Magnitudes are
+absolute AB for 1 Lsun; luminosity is then a simple offset.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.compute_template_mag">
+<span class="sig-name descname"><span class="pre">compute_template_mag</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">inst_filt</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">lum</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">temp</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">*</span></span><span class="n"><span class="pre">args</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.compute_template_mag"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.compute_template_mag" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.load_rsg">
+<span class="sig-name descname"><span class="pre">load_rsg</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">phottable</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.load_rsg"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.load_rsg" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.load_grams">
+<span class="sig-name descname"><span class="pre">load_grams</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">phottable</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.load_grams"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.load_grams" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.get_jwst_filters">
+<span class="sig-name descname"><span class="pre">get_jwst_filters</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">filtnam</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.get_jwst_filters"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.get_jwst_filters" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.inst_filt_to_bandpass">
+<span class="sig-name descname"><span class="pre">inst_filt_to_bandpass</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">inst_filt</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">bpdir</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.inst_filt_to_bandpass"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.inst_filt_to_bandpass" title="Link to this definition">¶</a></dt>
+<dd><p>Bandpass for an INSTRUMENT_FILTER name.</p>
+<p>Uses the curves bundled in data/bandpass. HST and JWST filters that are
+not bundled fall back to stsynphot and Pandeia, respectively.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.get_bandpasses">
+<span class="sig-name descname"><span class="pre">get_bandpasses</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">inst_filt</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">redo</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">save</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.get_bandpasses"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.get_bandpasses" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.compute_synphot_mag">
+<span class="sig-name descname"><span class="pre">compute_synphot_mag</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">spectrum</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">bandpasses</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.compute_synphot_mag"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.compute_synphot_mag" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.create_blackbody">
+<span class="sig-name descname"><span class="pre">create_blackbody</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">lum</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">temp</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.create_blackbody"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.create_blackbody" title="Link to this definition">¶</a></dt>
+<dd><p>Spectrum at 10 pc in flam; lum is log10(L/Lsun), temp is in K.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.compute_blackbody_mag">
+<span class="sig-name descname"><span class="pre">compute_blackbody_mag</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">inst_filt</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">lum</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">temp</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">*</span></span><span class="n"><span class="pre">args</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.compute_blackbody_mag"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.compute_blackbody_mag" title="Link to this definition">¶</a></dt>
+<dd><p>Absolute AB magnitudes (or colors) of a blackbody.</p>
+<p>Returns an array with one entry per filter; if temp is an array, the
+shape is (filters, temperatures).</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.get_interpolated_mag">
+<span class="sig-name descname"><span class="pre">get_interpolated_mag</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">inst_filt</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">*</span></span><span class="n"><span class="pre">args</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.get_interpolated_mag"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.get_interpolated_mag" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.create_pickles">
+<span class="sig-name descname"><span class="pre">create_pickles</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">lum</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">temp</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.create_pickles"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.create_pickles" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.create_rsg">
+<span class="sig-name descname"><span class="pre">create_rsg</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">tau_V</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">lum</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">temp</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dust_temp</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">sptype</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'all'</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.create_rsg"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.create_rsg" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.create_rsg_new">
+<span class="sig-name descname"><span class="pre">create_rsg_new</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">tau_V</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">lum</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">temp</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dust_temp</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">sptype</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'all'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dust_model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'sil'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dust_width</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'2'</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.create_rsg_new"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.create_rsg_new" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.compute_pickles_mag">
+<span class="sig-name descname"><span class="pre">compute_pickles_mag</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">inst_filt</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">lum</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">temp</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.compute_pickles_mag"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.compute_pickles_mag" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.compute_rsg_mag">
+<span class="sig-name descname"><span class="pre">compute_rsg_mag</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">inst_filt</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">tau_V</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">lum</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">temp</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dust_temp</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.compute_rsg_mag"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.compute_rsg_mag" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.compute_grams_mag">
+<span class="sig-name descname"><span class="pre">compute_grams_mag</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">inst_filt</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">tau_V</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">lum</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">temp</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dust_temp</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.compute_grams_mag"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.compute_grams_mag" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.load_mist">
+<span class="sig-name descname"><span class="pre">load_mist</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">phottable</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mist_type</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'full'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">feh</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0.0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">rotation</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">use_inst</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">return_models</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.load_mist"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.load_mist" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.load_bpass">
+<span class="sig-name descname"><span class="pre">load_bpass</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">phottable</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">bpass_type</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'terminal'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">feh</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0.014</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.load_bpass"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.load_bpass" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.compute_bpass_mag">
+<span class="sig-name descname"><span class="pre">compute_bpass_mag</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">inst_filt</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">*</span></span><span class="n"><span class="pre">args</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.compute_bpass_mag"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.compute_bpass_mag" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.get_inst_filt">
+<span class="sig-name descname"><span class="pre">get_inst_filt</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">row</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.get_inst_filt"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.get_inst_filt" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.get_fit_parameters">
+<span class="sig-name descname"><span class="pre">get_fit_parameters</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">phottable</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.get_fit_parameters"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.get_fit_parameters" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.get_guess">
+<span class="sig-name descname"><span class="pre">get_guess</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">model_type</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">guess_type</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'params'</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.get_guess"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.get_guess" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.get_init_pos">
+<span class="sig-name descname"><span class="pre">get_init_pos</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">guess</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">ndim</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">nwalkers</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">sigma</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">1</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">method</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'random'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">rng</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.get_init_pos"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.get_init_pos" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.load_backend">
+<span class="sig-name descname"><span class="pre">load_backend</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">model_type</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">phottable</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">notau</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.load_backend"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.load_backend" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.sample_params">
+<span class="sig-name descname"><span class="pre">sample_params</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">params</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">prob</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">ndim</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">nsamples</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">downsample</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">1.0</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.sample_params"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.sample_params" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.calculate_param_best_fit">
+<span class="sig-name descname"><span class="pre">calculate_param_best_fit</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">params</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">prob</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">ndim</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">name</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">show</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">sampled</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">return_uncertainty</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.calculate_param_best_fit"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.calculate_param_best_fit" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.get_bolometric_correction">
+<span class="sig-name descname"><span class="pre">get_bolometric_correction</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">model_type</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">params</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">prob</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">ndim</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">inst_filt</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">decimal_place</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">3</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.get_bolometric_correction"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.get_bolometric_correction" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.run_emcee">
+<span class="sig-name descname"><span class="pre">run_emcee</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">phottable</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">sigma</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">1.0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">nsteps</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">5000</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">nwalkers</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">100</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">guess_type</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'params'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">seed</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.run_emcee"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.run_emcee" title="Link to this definition">¶</a></dt>
+<dd><p>Sample the model parameters with emcee and report the best fit.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>phottable</strong> (<em>Table</em>) – Photometry to fit, as returned by import_phottable.</p></li>
+<li><p><strong>sigma</strong> (<a class="reference external" href="https://docs.python.org/3/library/functions.html#float" title="(in Python v3.14)"><em>float</em></a>) – Spread of the initial walker positions.</p></li>
+<li><p><strong>nsteps</strong> (<a class="reference external" href="https://docs.python.org/3/library/functions.html#int" title="(in Python v3.14)"><em>int</em></a>) – Length of the chain and number of walkers.</p></li>
+<li><p><strong>nwalkers</strong> (<a class="reference external" href="https://docs.python.org/3/library/functions.html#int" title="(in Python v3.14)"><em>int</em></a>) – Length of the chain and number of walkers.</p></li>
+<li><p><strong>guess_type</strong> (<a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)"><em>str</em></a>) – Passed to get_guess.</p></li>
+<li><p><strong>seed</strong> (<a class="reference external" href="https://docs.python.org/3/library/functions.html#int" title="(in Python v3.14)"><em>int</em></a><em>, </em><em>optional</em>) – Seed for the initial positions and the sampler, so that a run can be
+repeated exactly.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p><strong>sample, prob</strong> – Flattened chain, shape (nsteps * nwalkers, ndim), and its log
+probabilities, including any steps already on the backend.</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p>ndarray</p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.run_dynesty">
+<span class="sig-name descname"><span class="pre">run_dynesty</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">phottable</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">nlive</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">500</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">bound</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'multi'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">guess_type</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'params'</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.run_dynesty"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.run_dynesty" title="Link to this definition">¶</a></dt>
+<dd><p>Run nested sampling with dynesty.</p>
+<p>Uses the same likelihood as run_emcee. When extinction is modeled,
+Av and Rv are included as sampled parameters.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>phottable</strong> (<em>Table</em>) – Photometry table (used for get_fit_parameters).</p></li>
+<li><p><strong>nlive</strong> (<a class="reference external" href="https://docs.python.org/3/library/functions.html#int" title="(in Python v3.14)"><em>int</em></a><em>, </em><em>optional</em>) – Number of live points. Default 500.</p></li>
+<li><p><strong>bound</strong> (<em>{'single'</em><em>, </em><em>'multi'</em><em>, </em><em>'balls'</em><em>, </em><em>'cubes'}</em><em>, </em><em>optional</em>) – Dynesty bound method. Default ‘multi’.</p></li>
+<li><p><strong>guess_type</strong> (<a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)"><em>str</em></a><em>, </em><em>optional</em>) – Passed to get_guess (unused for dynesty). Default ‘params’.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Raises<span class="colon">:</span></dt>
+<dd class="field-even"><p><a class="reference external" href="https://docs.python.org/3/library/exceptions.html#ImportError" title="(in Python v3.14)"><strong>ImportError</strong></a> – If dynesty is not installed.</p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.check_bounds">
+<span class="sig-name descname"><span class="pre">check_bounds</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">theta</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.check_bounds"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.check_bounds" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.compute_model_mag">
+<span class="sig-name descname"><span class="pre">compute_model_mag</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">inst_filt</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">theta</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">extinction</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.compute_model_mag"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.compute_model_mag" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.log_likelihood">
+<span class="sig-name descname"><span class="pre">log_likelihood</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">theta</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">inst_filt</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mag</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">magerr</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">extinction</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.log_likelihood"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.log_likelihood" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.calculate_extinction">
+<span class="sig-name descname"><span class="pre">calculate_extinction</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">Av</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">Rv</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">bandpass</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.calculate_extinction"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.calculate_extinction" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.calculate_extinction_grid">
+<span class="sig-name descname"><span class="pre">calculate_extinction_grid</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">inst_filt</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">Rv</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">array([1.,</span> <span class="pre">1.17241379,</span> <span class="pre">1.34482759,</span> <span class="pre">1.51724138,</span> <span class="pre">1.68965517,</span> <span class="pre">1.86206897,</span> <span class="pre">2.03448276,</span> <span class="pre">2.20689655,</span> <span class="pre">2.37931034,</span> <span class="pre">2.55172414,</span> <span class="pre">2.72413793,</span> <span class="pre">2.89655172,</span> <span class="pre">3.06896552,</span> <span class="pre">3.24137931,</span> <span class="pre">3.4137931,</span> <span class="pre">3.5862069,</span> <span class="pre">3.75862069,</span> <span class="pre">3.93103448,</span> <span class="pre">4.10344828,</span> <span class="pre">4.27586207,</span> <span class="pre">4.44827586,</span> <span class="pre">4.62068966,</span> <span class="pre">4.79310345,</span> <span class="pre">4.96551724,</span> <span class="pre">5.13793103,</span> <span class="pre">5.31034483,</span> <span class="pre">5.48275862,</span> <span class="pre">5.65517241,</span> <span class="pre">5.82758621,</span> <span class="pre">6.])</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">Av</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">array([0.5,</span> <span class="pre">0.58474576,</span> <span class="pre">0.66949153,</span> <span class="pre">0.75423729,</span> <span class="pre">0.83898305,</span> <span class="pre">0.92372881,</span> <span class="pre">1.00847458,</span> <span class="pre">1.09322034,</span> <span class="pre">1.1779661,</span> <span class="pre">1.26271186,</span> <span class="pre">1.34745763,</span> <span class="pre">1.43220339,</span> <span class="pre">1.51694915,</span> <span class="pre">1.60169492,</span> <span class="pre">1.68644068,</span> <span class="pre">1.77118644,</span> <span class="pre">1.8559322,</span> <span class="pre">1.94067797,</span> <span class="pre">2.02542373,</span> <span class="pre">2.11016949,</span> <span class="pre">2.19491525,</span> <span class="pre">2.27966102,</span> <span class="pre">2.36440678,</span> <span class="pre">2.44915254,</span> <span class="pre">2.53389831,</span> <span class="pre">2.61864407,</span> <span class="pre">2.70338983,</span> <span class="pre">2.78813559,</span> <span class="pre">2.87288136,</span> <span class="pre">2.95762712,</span> <span class="pre">3.04237288,</span> <span class="pre">3.12711864,</span> <span class="pre">3.21186441,</span> <span class="pre">3.29661017,</span> <span class="pre">3.38135593,</span> <span class="pre">3.46610169,</span> <span class="pre">3.55084746,</span> <span class="pre">3.63559322,</span> <span class="pre">3.72033898,</span> <span class="pre">3.80508475,</span> <span class="pre">3.88983051,</span> <span class="pre">3.97457627,</span> <span class="pre">4.05932203,</span> <span class="pre">4.1440678,</span> <span class="pre">4.22881356,</span> <span class="pre">4.31355932,</span> <span class="pre">4.39830508,</span> <span class="pre">4.48305085,</span> <span class="pre">4.56779661,</span> <span class="pre">4.65254237,</span> <span class="pre">4.73728814,</span> <span class="pre">4.8220339,</span> <span class="pre">4.90677966,</span> <span class="pre">4.99152542,</span> <span class="pre">5.07627119,</span> <span class="pre">5.16101695,</span> <span class="pre">5.24576271,</span> <span class="pre">5.33050847,</span> <span class="pre">5.41525424,</span> <span class="pre">5.5])</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.calculate_extinction_grid"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.calculate_extinction_grid" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.print_model_results">
+<span class="sig-name descname"><span class="pre">print_model_results</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">inst_filt</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">model</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mag</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">magerr</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">theta</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">blobs</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mjd</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">outtype</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">''</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.print_model_results"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.print_model_results" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.get_wavelength_widths">
+<span class="sig-name descname"><span class="pre">get_wavelength_widths</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">spectrum</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">bandpasses</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.get_wavelength_widths"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.get_wavelength_widths" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.make_banner">
+<span class="sig-name descname"><span class="pre">make_banner</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">message</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.make_banner"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.make_banner" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.sed_fitter.parse_photfile">
+<span class="sig-name descname"><span class="pre">parse_photfile</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">objname</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#sed_fitter.parse_photfile"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.sed_fitter.parse_photfile" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.analysis.main">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.analysis.</span></span><span class="sig-name descname"><span class="pre">main</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/analysis.html#main"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.analysis.main" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+</section>
+<section id="module-progenitors.sed.bandpasses">
+<span id="filter-curves"></span><h2>Filter curves<a class="headerlink" href="#module-progenitors.sed.bandpasses" title="Link to this heading">¶</a></h2>
+<p>Filter curves bundled with the package, and AB synthetic photometry.</p>
+<p>Curves live in <code class="docutils literal notranslate"><span class="pre">progenitors/sed/data/bandpass</span></code> as two-column text files named
+<code class="docutils literal notranslate"><span class="pre">&lt;TELESCOPE&gt;.&lt;INSTRUMENT&gt;.&lt;FILTER&gt;.dat</span></code>. The space-telescope curves (HST,
+JWST, Roman, Euclid) come from the SVO Filter Profile Service and are rebuilt
+with <code class="docutils literal notranslate"><span class="pre">scripts/build_sed_bandpasses.py</span></code>. Only the shape of a curve affects AB
+magnitudes; the Roman files hold effective area in m^2, not throughput.</p>
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.bandpasses.find_bandpass_file">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.bandpasses.</span></span><span class="sig-name descname"><span class="pre">find_bandpass_file</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">inst_filt</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">bpdir</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/bandpasses.html#find_bandpass_file"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.bandpasses.find_bandpass_file" title="Link to this definition">¶</a></dt>
+<dd><p>Path of the bundled curve for an <code class="docutils literal notranslate"><span class="pre">INSTRUMENT_FILTER</span></code> name.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>inst_filt</strong> (<a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)"><em>str</em></a>) – For example <code class="docutils literal notranslate"><span class="pre">'WFC3_UVIS_F814W'</span></code> or <code class="docutils literal notranslate"><span class="pre">'JWST_NIRCAM_F150W'</span></code>. Case is
+ignored. WFC3/UVIS without a chip number means UVIS1.</p></li>
+<li><p><strong>bpdir</strong> (<a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)"><em>str</em></a><em>, </em><em>optional</em>) – Directory to search. Default is the package directory.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p>None if the instrument or filter has no bundled curve.</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)">str</a> or None</p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.bandpasses.read_bandpass">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.bandpasses.</span></span><span class="sig-name descname"><span class="pre">read_bandpass</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">path</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/bandpasses.html#read_bandpass"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.bandpasses.read_bandpass" title="Link to this definition">¶</a></dt>
+<dd><p>Read a curve as (wavelength in Angstrom, throughput), sorted by wavelength.</p>
+<p>Files tabulated in microns are recognized by their wavelength values.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.bandpasses.pivot_wavelength">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.bandpasses.</span></span><span class="sig-name descname"><span class="pre">pivot_wavelength</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">wave</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">trans</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/bandpasses.html#pivot_wavelength"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.bandpasses.pivot_wavelength" title="Link to this definition">¶</a></dt>
+<dd><p>Pivot wavelength of a photon-counting throughput curve.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.bandpasses.ab_magnitudes">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.bandpasses.</span></span><span class="sig-name descname"><span class="pre">ab_magnitudes</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">wave</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">flux</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">band_wave</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">band_trans</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/bandpasses.html#ab_magnitudes"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.bandpasses.ab_magnitudes" title="Link to this definition">¶</a></dt>
+<dd><p>AB magnitude of one or more spectra through a photon-counting bandpass.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>wave</strong> (<em>ndarray</em>) – Wavelength in Angstrom, increasing.</p></li>
+<li><p><strong>flux</strong> (<em>ndarray</em>) – F_lambda in erg/s/cm^2/A, shape (n_wave,) or (n_spectra, n_wave).</p></li>
+<li><p><strong>band_wave</strong> (<em>ndarray</em>) – Throughput curve; only its shape matters.</p></li>
+<li><p><strong>band_trans</strong> (<em>ndarray</em>) – Throughput curve; only its shape matters.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p>NaN if the spectra do not span the bandpass.</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/library/functions.html#float" title="(in Python v3.14)">float</a> or ndarray</p>
+</dd>
+</dl>
+</dd></dl>
+
+</section>
+<section id="module-progenitors.sed.synphot_compat">
+<span id="synphot-compatibility-layer"></span><h2>Synphot compatibility layer<a class="headerlink" href="#module-progenitors.sed.synphot_compat" title="Link to this heading">¶</a></h2>
+<p>Synphot compatibility layer for progenitors.sed.</p>
+<p>Provides a uniform API on top of synphot for spectra, bandpasses, and
+observations. Public API: setref, get_spectral_data_root, ArraySpectrum,
+BlackBody, Observation, ObsBandpass, ArrayBandpass, FileSpectrum.
+Uses synphot; HST/JWST filters require stsynphot.</p>
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.synphot_compat.setref">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.synphot_compat.</span></span><span class="sig-name descname"><span class="pre">setref</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">area</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/synphot_compat.html#setref"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.synphot_compat.setref" title="Link to this definition">¶</a></dt>
+<dd><p>No-op for compatibility with legacy pysynphot <code class="docutils literal notranslate"><span class="pre">refs.setref</span></code>.</p>
+<p>Legacy callers pass <code class="docutils literal notranslate"><span class="pre">area</span></code>, <code class="docutils literal notranslate"><span class="pre">waveset=(min,</span> <span class="pre">max,</span> <span class="pre">n,</span> <span class="pre">'log'|linear)</span></code>, etc.
+Modern synphot uses explicit wavelength grids per spectrum/observation;
+these arguments are ignored.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>area</strong> (<a class="reference external" href="https://docs.python.org/3/library/functions.html#float" title="(in Python v3.14)"><em>float</em></a><em>, </em><em>optional</em>) – Telescope area (ignored).</p></li>
+<li><p><strong>**kwargs</strong> – e.g. <code class="docutils literal notranslate"><span class="pre">waveset</span></code> from <code class="docutils literal notranslate"><span class="pre">sed_fitter.import_phottable</span></code> (ignored).</p></li>
+</ul>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.synphot_compat.get_spectral_data_root">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.synphot_compat.</span></span><span class="sig-name descname"><span class="pre">get_spectral_data_root</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/synphot_compat.html#get_spectral_data_root"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.synphot_compat.get_spectral_data_root" title="Link to this definition">¶</a></dt>
+<dd><p>Root directory for spectral data (e.g. Pickles, CDBS grid).</p>
+<p>Prefers SYNPATH (synphot convention); falls back to PYSYN_CDBS
+(stsynphot/legacy). Returns empty string if neither is set.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)">str</a></p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.synphot_compat.ArraySpectrum">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.synphot_compat.</span></span><span class="sig-name descname"><span class="pre">ArraySpectrum</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">wave</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">flux</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">waveunits</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'angstrom'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">fluxunits</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'flam'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">name</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">''</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/synphot_compat.html#ArraySpectrum"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.synphot_compat.ArraySpectrum" title="Link to this definition">¶</a></dt>
+<dd><p>Build a spectrum from wavelength and flux arrays (synphot backend).</p>
+<p>Returns a wrapper with .wave, .flux, .name.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>wave</strong> (<em>array-like</em>) – Wavelength values.</p></li>
+<li><p><strong>flux</strong> (<em>array-like</em>) – Flux values (same length as wave).</p></li>
+<li><p><strong>waveunits</strong> (<a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)"><em>str</em></a><em>, </em><em>optional</em>) – Wavelength unit (e.g. ‘angstrom’, ‘nm’). Default is ‘angstrom’.</p></li>
+<li><p><strong>fluxunits</strong> (<a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)"><em>str</em></a><em>, </em><em>optional</em>) – Flux unit: <code class="docutils literal notranslate"><span class="pre">flam</span></code>, <code class="docutils literal notranslate"><span class="pre">fnu</span></code>, <code class="docutils literal notranslate"><span class="pre">photlam</span></code>, or <code class="docutils literal notranslate"><span class="pre">count</span></code>/<code class="docutils literal notranslate"><span class="pre">counts</span></code>.
+<code class="docutils literal notranslate"><span class="pre">count</span></code>/<code class="docutils literal notranslate"><span class="pre">counts</span></code> are treated as <code class="docutils literal notranslate"><span class="pre">PHOTLAM</span></code> (dimensionless
+multipliers such as transmission <code class="docutils literal notranslate"><span class="pre">10^{-0.4</span> <span class="pre">A_\lambda}</span></code> use the same
+numeric values with a photometric flux unit synphot accepts).
+Default is <code class="docutils literal notranslate"><span class="pre">flam</span></code>.</p></li>
+<li><p><strong>name</strong> (<a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)"><em>str</em></a><em>, </em><em>optional</em>) – Label for the spectrum.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p>Object with .wave, .flux, .name and .convert(unit) method.</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p>_SpectrumWrapper</p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.synphot_compat.BlackBody">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.synphot_compat.</span></span><span class="sig-name descname"><span class="pre">BlackBody</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">temp</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">wave</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/synphot_compat.html#BlackBody"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.synphot_compat.BlackBody" title="Link to this definition">¶</a></dt>
+<dd><p>Blackbody spectrum at given temperature (synphot backend).</p>
+<p>Returns wrapper; use .convert(‘fnu’) then scale.</p>
+<p>synphot’s default BlackBodyNorm1D waveset shrinks with temperature and
+can miss JWST/HST bandpasses (e.g. T=1e5 K stops near 0.32 um). Sample
+a fixed grid covering UV through MIRI so Observation always overlaps.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>temp</strong> (<a class="reference external" href="https://docs.python.org/3/library/functions.html#float" title="(in Python v3.14)"><em>float</em></a>) – Temperature in Kelvin.</p></li>
+<li><p><strong>wave</strong> (<em>array-like</em><em>, </em><em>optional</em>) – Wavelength grid in Angstrom. Default: 1 A to 30 um.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p>Normalized blackbody with .wave, .flux.</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p>_SpectrumWrapper</p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.synphot_compat.bandpass_curve">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.synphot_compat.</span></span><span class="sig-name descname"><span class="pre">bandpass_curve</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">bp</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/synphot_compat.html#bandpass_curve"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.synphot_compat.bandpass_curve" title="Link to this definition">¶</a></dt>
+<dd><p>Wavelength (Angstrom) and throughput arrays of a bandpass.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.synphot_compat.Observation">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.synphot_compat.</span></span><span class="sig-name descname"><span class="pre">Observation</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">spectrum</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">bandpass</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">binset</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">force</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'taper'</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/synphot_compat.html#Observation"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.synphot_compat.Observation" title="Link to this definition">¶</a></dt>
+<dd><p>Observe a spectrum through a bandpass (synphot backend).</p>
+<p>Use .effstim(‘abmag’) or .effstim(‘vegamag’).</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>spectrum</strong> (<em>_SpectrumWrapper</em><em> or </em><em>SourceSpectrum</em>) – Source spectrum.</p></li>
+<li><p><strong>bandpass</strong> (<em>SpectralElement</em><em> or </em><em>array bandpass</em>) – Filter bandpass.</p></li>
+<li><p><strong>binset</strong> (<em>array-like</em><em>, </em><em>optional</em>) – Wavelength set for integration.</p></li>
+<li><p><strong>force</strong> (<a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)"><em>str</em></a><em>, </em><em>optional</em>) – Partial-overlap handling passed to synphot: ‘taper’ (default),
+‘extrap’, or ‘none’/None. synphot raises PartialOverlap unless a
+spectrum and bandpass fully overlap, so ‘taper’/’extrap’ allow the
+observation when a model spectrum doesn’t span the full bandpass.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p>Object with .effstim(flux_unit) returning a float (e.g. magnitude).</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p>_ObservationWrapper</p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.synphot_compat.ObsBandpass">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.synphot_compat.</span></span><span class="sig-name descname"><span class="pre">ObsBandpass</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">name</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/synphot_compat.html#ObsBandpass"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.synphot_compat.ObsBandpass" title="Link to this definition">¶</a></dt>
+<dd><p>Load a named filter bandpass.</p>
+<p>Uses synphot for standard names; stsynphot for HST/JWST (e.g. wfc3,uvis1,f438w).</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><p><strong>name</strong> (<a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)"><em>str</em></a>) – Filter name (e.g. ‘johnson,V’, ‘wfc3,uvis1,f438w’).</p>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p>Bandpass transmission curve.</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p>SpectralElement</p>
+</dd>
+<dt class="field-even">Raises<span class="colon">:</span></dt>
+<dd class="field-even"><p><a class="reference external" href="https://docs.python.org/3/library/exceptions.html#ImportError" title="(in Python v3.14)"><strong>ImportError</strong></a> – If HST/JWST filter requested and stsynphot is not installed.</p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.synphot_compat.ArrayBandpass">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.synphot_compat.</span></span><span class="sig-name descname"><span class="pre">ArrayBandpass</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">wave</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">trans</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">name</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">''</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">waveunits</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'Angstrom'</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/synphot_compat.html#ArrayBandpass"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.synphot_compat.ArrayBandpass" title="Link to this definition">¶</a></dt>
+<dd><p>Build a bandpass from wavelength and transmission arrays.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>wave</strong> (<em>array-like</em>) – Wavelength values.</p></li>
+<li><p><strong>trans</strong> (<em>array-like</em>) – Transmission (0-1) at each wavelength.</p></li>
+<li><p><strong>name</strong> (<a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)"><em>str</em></a><em>, </em><em>optional</em>) – Unused; for API compatibility.</p></li>
+<li><p><strong>waveunits</strong> (<a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)"><em>str</em></a><em>, </em><em>optional</em>) – Wavelength unit. Default is ‘Angstrom’.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p>Bandpass for use with Observation.</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p>SpectralElement</p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.synphot_compat.FileSpectrum">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.synphot_compat.</span></span><span class="sig-name descname"><span class="pre">FileSpectrum</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">filename</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/synphot_compat.html#FileSpectrum"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.synphot_compat.FileSpectrum" title="Link to this definition">¶</a></dt>
+<dd><p>Load a spectrum from a file (synphot backend; e.g. FITS).</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><p><strong>filename</strong> (<a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)"><em>str</em></a>) – Path to spectrum file.</p>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p>Object with .wave, .flux, .name.</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p>_SpectrumWrapper</p>
+</dd>
+<dt class="field-even">Raises<span class="colon">:</span></dt>
+<dd class="field-even"><p><a class="reference external" href="https://docs.python.org/3/library/exceptions.html#OSError" title="(in Python v3.14)"><strong>OSError</strong></a><strong>, </strong><a class="reference external" href="https://docs.python.org/3/library/exceptions.html#FileNotFoundError" title="(in Python v3.14)"><strong>FileNotFoundError</strong></a> – If file cannot be opened.</p>
+</dd>
+</dl>
+</dd></dl>
+
+</section>
+<section id="module-progenitors.sed.dust">
+<span id="dust-and-rsg-utilities"></span><h2>Dust and RSG utilities<a class="headerlink" href="#module-progenitors.sed.dust" title="Link to this heading">¶</a></h2>
+<p>Dust and RSG (red supergiant) SED utilities.</p>
+<p>Provides dust opacity curves (graphite/silicate, Rout/Rin=2 or 10), RSG model
+spectra, and combined star+dust+blackbody spectra for fitting. Data files
+are read from data/dust/ (wavelength, opacity, RSG grids).</p>
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.dust.simps">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.dust.</span></span><span class="sig-name descname"><span class="pre">simps</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">y</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">x</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dx</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">1.0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">axis</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">-1</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/dust.html#simps"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.dust.simps" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.dust.rebin">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.dust.</span></span><span class="sig-name descname"><span class="pre">rebin</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">a</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">newshape</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/dust.html#rebin"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.dust.rebin" title="Link to this definition">¶</a></dt>
+<dd><p>Rebin 1D array <cite>a</cite> to length <cite>newshape</cite> by averaging consecutive bins.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.dust.get_avg2">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.dust.</span></span><span class="sig-name descname"><span class="pre">get_avg2</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">x</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">p</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/dust.html#get_avg2"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.dust.get_avg2" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.dust.get_gvg2">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.dust.</span></span><span class="sig-name descname"><span class="pre">get_gvg2</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">x</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">p</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/dust.html#get_gvg2"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.dust.get_gvg2" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.dust.get_avg10">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.dust.</span></span><span class="sig-name descname"><span class="pre">get_avg10</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">x</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">p</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/dust.html#get_avg10"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.dust.get_avg10" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.dust.get_avs2">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.dust.</span></span><span class="sig-name descname"><span class="pre">get_avs2</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">x</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">p</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/dust.html#get_avs2"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.dust.get_avs2" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.dust.get_avs10">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.dust.</span></span><span class="sig-name descname"><span class="pre">get_avs10</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">x</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">p</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/dust.html#get_avs10"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.dust.get_avs10" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.dust.get_dust">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.dust.</span></span><span class="sig-name descname"><span class="pre">get_dust</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">x</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">p</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'g2'</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/dust.html#get_dust"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.dust.get_dust" title="Link to this definition">¶</a></dt>
+<dd><p>Dust opacity curve A(lambda). <cite>x</cite> wavelength (Angstrom), <cite>p</cite> tau_V (scalar or length-1 array). <cite>model</cite>: g2, s2, g10, s10.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.dust.get_rsg">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.dust.</span></span><span class="sig-name descname"><span class="pre">get_rsg</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">scale</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">temp</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'10'</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/dust.html#get_rsg"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.dust.get_rsg" title="Link to this definition">¶</a></dt>
+<dd><p>RSG spectrum in flam (erg/s/cm2/AA), scaled to luminosity <cite>scale</cite> (Lsun) at temperature <cite>temp</cite> (K). Only model=’10’ is loaded.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.dust.get_bb_lum">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.dust.</span></span><span class="sig-name descname"><span class="pre">get_bb_lum</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">p</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">rsg_model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'10'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dust_model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'g2'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">sptype</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'all'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">masked</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/dust.html#get_bb_lum"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.dust.get_bb_lum" title="Link to this definition">¶</a></dt>
+<dd><p>Blackbody luminosity (Lsun) for dust component. p = [tau_V, scale, Teff, Tdust]. sptype: ‘all’|’i’ (intrinsic).</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.dust.get_ext_bb">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.dust.</span></span><span class="sig-name descname"><span class="pre">get_ext_bb</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">p</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">rsg_model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'10'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dust_model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'g2'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">sptype</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'all'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">masked</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/dust.html#get_ext_bb"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.dust.get_ext_bb" title="Link to this definition">¶</a></dt>
+<dd><p>Star+dust SED: p = [tau_V, Lsol, Teff, Tdust]. Returns ArraySpectrum; sptype: ‘all’|’i’|’s’|’b’.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.dust.get_rv">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.dust.</span></span><span class="sig-name descname"><span class="pre">get_rv</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">p</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">rsg_model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'10'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dust_model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'g2'</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/dust.html#get_rv"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.dust.get_rv" title="Link to this definition">¶</a></dt>
+<dd><p>Stub: computes dust/RSG components but does not return a value. Reserved for future R(V) or related quantity.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.dust.get_new_rsg">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.dust.</span></span><span class="sig-name descname"><span class="pre">get_new_rsg</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">p</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">rsg_model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'2'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dust_model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'sil'</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/dust.html#get_new_rsg"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.dust.get_new_rsg" title="Link to this definition">¶</a></dt>
+<dd><p>Interpolated RSG+dust spectrum from precomputed grid. p = [tau, lum, teff, tdust]. Returns ArraySpectrum in flam.</p>
+</dd></dl>
+
+</section>
+<section id="module-progenitors.sed.constants">
+<span id="constants"></span><h2>Constants<a class="headerlink" href="#module-progenitors.sed.constants" title="Link to this heading">¶</a></h2>
+<p>SED plotting and fitting constants.</p>
+<p>Includes colors (RGB tuples), physical constants (e.g. SOLAR_LUM_CGS, SOLAR_FLUX_10PC),
+dust/RSG scaling constants, and alternate column names for photometry tables.</p>
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.constants.color">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.constants.</span></span><span class="sig-name descname"><span class="pre">color</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">r</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">g</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">b</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/constants.html#color"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.constants.color" title="Link to this definition">¶</a></dt>
+<dd><p>Convert 0-255 RGB to (r, g, b, 1.0) tuple for matplotlib.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>r</strong> (<a class="reference external" href="https://docs.python.org/3/library/functions.html#int" title="(in Python v3.14)"><em>int</em></a><em> or </em><a class="reference external" href="https://docs.python.org/3/library/functions.html#float" title="(in Python v3.14)"><em>float</em></a>) – Red, green, blue in [0, 255].</p></li>
+<li><p><strong>g</strong> (<a class="reference external" href="https://docs.python.org/3/library/functions.html#int" title="(in Python v3.14)"><em>int</em></a><em> or </em><a class="reference external" href="https://docs.python.org/3/library/functions.html#float" title="(in Python v3.14)"><em>float</em></a>) – Red, green, blue in [0, 255].</p></li>
+<li><p><strong>b</strong> (<a class="reference external" href="https://docs.python.org/3/library/functions.html#int" title="(in Python v3.14)"><em>int</em></a><em> or </em><a class="reference external" href="https://docs.python.org/3/library/functions.html#float" title="(in Python v3.14)"><em>float</em></a>) – Red, green, blue in [0, 255].</p></li>
+</ul>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p>(r/255, g/255, b/255, 1.0).</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#tuple" title="(in Python v3.14)">tuple</a></p>
+</dd>
+</dl>
+</dd></dl>
+
+</section>
+<section id="module-progenitors.sed.utilities">
+<span id="utilities"></span><h2>Utilities<a class="headerlink" href="#module-progenitors.sed.utilities" title="Link to this heading">¶</a></h2>
+<p>SED utilities: dust maps, coordinate parsing, number formatting.</p>
+<p>Core helpers live in <code class="docutils literal notranslate"><span class="pre">progenitors.formatting_utils</span></code> and <code class="docutils literal notranslate"><span class="pre">progenitors.sfd_dust</span></code>.</p>
+</section>
+<section id="module-progenitors.sed.blackbody">
+<span id="blackbody"></span><h2>Blackbody<a class="headerlink" href="#module-progenitors.sed.blackbody" title="Link to this heading">¶</a></h2>
+<p>Blackbody spectra and magnitudes from the Planck function.</p>
+<p>A blackbody of luminosity L at distance d has
+F_lambda = L / (4 pi d^2) * pi B_lambda(T) / (sigma T^4), so its scale follows
+from L alone and no numerical normalization is needed.</p>
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.blackbody.blackbody_flux">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.blackbody.</span></span><span class="sig-name descname"><span class="pre">blackbody_flux</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">wave</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">temp</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">lum</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0.0</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/blackbody.html#blackbody_flux"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.blackbody.blackbody_flux" title="Link to this definition">¶</a></dt>
+<dd><p>Flux of a blackbody at 10 pc in erg/s/cm^2/Angstrom.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>wave</strong> (<em>ndarray</em>) – Wavelength in Angstrom.</p></li>
+<li><p><strong>temp</strong> (<a class="reference external" href="https://docs.python.org/3/library/functions.html#float" title="(in Python v3.14)"><em>float</em></a><em> or </em><em>ndarray</em>) – Temperature in K; an array adds a leading axis to the result.</p></li>
+<li><p><strong>lum</strong> (<a class="reference external" href="https://docs.python.org/3/library/functions.html#float" title="(in Python v3.14)"><em>float</em></a>) – log10 of the bolometric luminosity in Lsun.</p></li>
+</ul>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.blackbody.blackbody_magnitudes">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.blackbody.</span></span><span class="sig-name descname"><span class="pre">blackbody_magnitudes</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">temp</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">band_wave</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">band_trans</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/blackbody.html#blackbody_magnitudes"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.blackbody.blackbody_magnitudes" title="Link to this definition">¶</a></dt>
+<dd><p>Absolute AB magnitude of a 1 Lsun blackbody through a bandpass.</p>
+<p>The Wien exponential is taken out before integrating, so the result is
+finite even where the flux itself would underflow to zero.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>temp</strong> (<a class="reference external" href="https://docs.python.org/3/library/functions.html#float" title="(in Python v3.14)"><em>float</em></a><em> or </em><em>ndarray</em>) – Temperature in K.</p></li>
+<li><p><strong>band_wave</strong> (<em>ndarray</em>) – Photon-counting throughput curve, wavelength in Angstrom.</p></li>
+<li><p><strong>band_trans</strong> (<em>ndarray</em>) – Photon-counting throughput curve, wavelength in Angstrom.</p></li>
+</ul>
+</dd>
+</dl>
+</dd></dl>
+
+</section>
+<section id="module-progenitors.sed.plotting">
+<span id="plotting"></span><h2>Plotting<a class="headerlink" href="#module-progenitors.sed.plotting" title="Link to this heading">¶</a></h2>
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.plot_hr_from_progenitors">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.plotting.</span></span><span class="sig-name descname"><span class="pre">plot_hr_from_progenitors</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">progenitors_file</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">outpath</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">figsize</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">use_healy24</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">add_mist_tracks</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mist_dir</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/hr.html#plot_hr_from_progenitors"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.plot_hr_from_progenitors" title="Link to this definition">¶</a></dt>
+<dd><p>Plot an HR diagram (log T_eff vs log L) from progenitors.dat and save to sed/figures/.</p>
+<p>Data are read from the package data file progenitors.dat unless another path
+is given. When use_healy24 is True (default), II-P/II-L entries are superseded
+by progenitors_healy24.dat (Healy et al. 2024, arXiv:2412.04386) by SN name.
+Optionally plots MIST single-star tracks. Native MIST CMD files may live in
+<code class="docutils literal notranslate"><span class="pre">progenitors/sed/data/mist/FEH_0000/WFC3/</span></code> (often gitignored) as
+<code class="docutils literal notranslate"><span class="pre">080000M.track.eep.cmd</span></code>, etc.; set <code class="docutils literal notranslate"><span class="pre">MIST_DIR</span></code> or <code class="docutils literal notranslate"><span class="pre">mist_dir</span></code> if stored elsewhere.
+If those files are absent, built-in MIST-morphology polylines are used so the
+figure still shows tracks and mass labels.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>progenitors_file</strong> (<a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)"><em>str</em></a><em>, </em><em>optional</em>) – Path to the progenitor catalog. Default: use merged table (progenitors.dat + Healy).</p></li>
+<li><p><strong>outpath</strong> (<a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)"><em>str</em></a><em>, </em><em>optional</em>) – Full path for the output figure. Default: progenitors/sed/figures/progenitors_hr.eps.</p></li>
+<li><p><strong>figsize</strong> (<a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#tuple" title="(in Python v3.14)"><em>tuple</em></a><em>, </em><em>optional</em>) – (width, height) in inches. Default: (7.2, 6) for aspect ratio ~1.2 (width:height).</p></li>
+<li><p><strong>use_healy24</strong> (<a class="reference external" href="https://docs.python.org/3/library/functions.html#bool" title="(in Python v3.14)"><em>bool</em></a><em>, </em><em>optional</em>) – If True, merge in progenitors_healy24.dat to supersede II-P/II-L by name. Default: True.</p></li>
+<li><p><strong>add_mist_tracks</strong> (<a class="reference external" href="https://docs.python.org/3/library/functions.html#bool" title="(in Python v3.14)"><em>bool</em></a><em>, </em><em>optional</em>) – If True, plot MIST single-star tracks (native CMD files or built-in fallback).
+Default: True.</p></li>
+<li><p><strong>mist_dir</strong> (<a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)"><em>str</em></a><em>, </em><em>optional</em>) – Path to MIST data directory (e.g. …/sed/data/mist/). If None, use package data/mist/.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p>Path to the saved figure.</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)">str</a></p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.load_progenitors_table">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.plotting.</span></span><span class="sig-name descname"><span class="pre">load_progenitors_table</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">pfile</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/hr.html#load_progenitors_table"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.load_progenitors_table" title="Link to this definition">¶</a></dt>
+<dd><p>Load progenitor catalog in progenitors.dat format.</p>
+<p>Expected columns: name, type, log_T, e_log_T, log_L, e_log_L (no header in file).
+Normalizes II-P and II-L to type ‘II’.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><p><strong>pfile</strong> (<a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)"><em>str</em></a>) – Path to the ASCII file (e.g. progenitors.dat).</p>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p>Table with name, type, log_T, e_log_T, log_L, e_log_L.</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.astropy.org/en/stable/api/astropy.table.Table.html#astropy.table.Table" title="(in Astropy v7.2)">astropy.table.Table</a></p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.load_merged_progenitors">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.plotting.</span></span><span class="sig-name descname"><span class="pre">load_merged_progenitors</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">base_file</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">healy_file</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/hr.html#load_merged_progenitors"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.load_merged_progenitors" title="Link to this definition">¶</a></dt>
+<dd><p>Load progenitor table with Healy et al. (2024) data superseding II-P/II-L by SN name.</p>
+<p>Rows in the base file that are II-P or II-L and whose name appears in the Healy
+file are replaced by the Healy row. All other base rows are kept. Then all Healy
+rows are appended (so II-P/II-L in Healy replace same-name entries in base).</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>base_file</strong> (<a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)"><em>str</em></a><em>, </em><em>optional</em>) – Path to main catalog (e.g. progenitors.dat). Default: sed/data/progenitors.dat.</p></li>
+<li><p><strong>healy_file</strong> (<a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)"><em>str</em></a><em> or </em><em>None</em>) – Path to Healy et al. (2024) file (progenitors_healy24.dat). If None, only base is used.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p>Merged table with name, type, log_T, e_log_T, log_L, e_log_L (II-P/II-L normalized to ‘II’).</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.astropy.org/en/stable/api/astropy.table.Table.html#astropy.table.Table" title="(in Astropy v7.2)">astropy.table.Table</a></p>
+</dd>
+</dl>
+</dd></dl>
+
+<p id="module-progenitors.sed.plotting.sed_plots">Plot SEDs, HR/CMD diagrams, light curves, and corner plots from sed_fitter results.</p>
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.sed_plots.truncate">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.plotting.sed_plots.</span></span><span class="sig-name descname"><span class="pre">truncate</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">n</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">decimals</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/sed_plots.html#truncate"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.sed_plots.truncate" title="Link to this definition">¶</a></dt>
+<dd><p>Truncate number <cite>n</cite> to <cite>decimals</cite> decimal places (no rounding).</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.sed_plots.load_progenitors_table">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.plotting.sed_plots.</span></span><span class="sig-name descname"><span class="pre">load_progenitors_table</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">pfile</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/sed_plots.html#load_progenitors_table"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.sed_plots.load_progenitors_table" title="Link to this definition">¶</a></dt>
+<dd><p>Load progenitor catalog in progenitors.dat format.</p>
+<p>Expected columns: name, type, log_T, e_log_T, log_L, e_log_L (no header in file).
+Normalizes II-P and II-L to type ‘II’.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><p><strong>pfile</strong> (<a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)"><em>str</em></a>) – Path to the ASCII file (e.g. progenitors.dat).</p>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p>Table with name, type, log_T, e_log_T, log_L, e_log_L.</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.astropy.org/en/stable/api/astropy.table.Table.html#astropy.table.Table" title="(in Astropy v7.2)">astropy.table.Table</a></p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.sed_plots.plot_hr_from_progenitors">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.plotting.sed_plots.</span></span><span class="sig-name descname"><span class="pre">plot_hr_from_progenitors</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">progenitors_file</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">outpath</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">figsize</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/sed_plots.html#plot_hr_from_progenitors"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.sed_plots.plot_hr_from_progenitors" title="Link to this definition">¶</a></dt>
+<dd><p>Plot an HR diagram (log T_eff vs log L) from progenitors.dat and save to sed/figures/.</p>
+<p>Data are read from the package data file progenitors.dat unless another path
+is given. The figure is saved to the package figures directory.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>progenitors_file</strong> (<a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)"><em>str</em></a><em>, </em><em>optional</em>) – Path to the progenitor catalog. Default: progenitors/sed/data/progenitors.dat.</p></li>
+<li><p><strong>outpath</strong> (<a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#str" title="(in Python v3.14)"><em>str</em></a><em>, </em><em>optional</em>) – Full path for the output figure. Default: progenitors/sed/figures/progenitors_hr.eps.</p></li>
+<li><p><strong>figsize</strong> (<a class="reference external" href="https://docs.python.org/3/library/stdtypes.html#tuple" title="(in Python v3.14)"><em>tuple</em></a><em>, </em><em>optional</em>) – (width, height) in inches. Default: (8, 6).</p></li>
+</ul>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py class">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.sed_plots.sed_plot">
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">progenitors.sed.plotting.sed_plots.</span></span><span class="sig-name descname"><span class="pre">sed_plot</span></span><a class="reference internal" href="_modules/progenitors/sed/plotting/sed_plots.html#sed_plot"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.sed_plots.sed_plot" title="Link to this definition">¶</a></dt>
+<dd><p>Bases: <a class="reference external" href="https://docs.python.org/3/library/functions.html#object" title="(in Python v3.14)"><code class="xref py py-class docutils literal notranslate"><span class="pre">object</span></code></a></p>
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.sed_plots.sed_plot.add_options">
+<span class="sig-name descname"><span class="pre">add_options</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">parser</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">usage</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/sed_plots.html#sed_plot.add_options"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.sed_plots.sed_plot.add_options" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.sed_plots.sed_plot.make_banner">
+<span class="sig-name descname"><span class="pre">make_banner</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">message</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/sed_plots.html#sed_plot.make_banner"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.sed_plots.sed_plot.make_banner" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.sed_plots.sed_plot.create_flux_title">
+<span class="sig-name descname"><span class="pre">create_flux_title</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">power</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/sed_plots.html#sed_plot.create_flux_title"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.sed_plots.sed_plot.create_flux_title" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.sed_plots.sed_plot.load_sed">
+<span class="sig-name descname"><span class="pre">load_sed</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">model</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">photfile</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">file</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">''</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">extinction</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">notau</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/sed_plots.html#sed_plot.load_sed"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.sed_plots.sed_plot.load_sed" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.sed_plots.sed_plot.convert_to_fluxspace">
+<span class="sig-name descname"><span class="pre">convert_to_fluxspace</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">spectrum</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">ext</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/sed_plots.html#sed_plot.convert_to_fluxspace"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.sed_plots.sed_plot.convert_to_fluxspace" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.sed_plots.sed_plot.plot_sed">
+<span class="sig-name descname"><span class="pre">plot_sed</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">models</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">fluxspace</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">extinction</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">notau</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/sed_plots.html#sed_plot.plot_sed"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.sed_plots.sed_plot.plot_sed" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.sed_plots.sed_plot.load_yoon">
+<span class="sig-name descname"><span class="pre">load_yoon</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">file</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/sed_plots.html#sed_plot.load_yoon"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.sed_plots.sed_plot.load_yoon" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.sed_plots.sed_plot.load_tracks">
+<span class="sig-name descname"><span class="pre">load_tracks</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">model_type</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">params</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">feh</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0.0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">clip_early</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0.0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">clip_tail</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">4.8</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/sed_plots.html#sed_plot.load_tracks"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.sed_plots.sed_plot.load_tracks" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.sed_plots.sed_plot.load_progenitors">
+<span class="sig-name descname"><span class="pre">load_progenitors</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">pfile</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/sed_plots.html#sed_plot.load_progenitors"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.sed_plots.sed_plot.load_progenitors" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.sed_plots.sed_plot.hr">
+<span class="sig-name descname"><span class="pre">hr</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">mode</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'single'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">progenitors</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'progenitors.dat'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">add_progenitors</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">add_yoon</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">add_lbvs</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">add_data</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">add_rsg</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">limits</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/sed_plots.html#sed_plot.hr"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.sed_plots.sed_plot.hr" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.sed_plots.sed_plot.cmd">
+<span class="sig-name descname"><span class="pre">cmd</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">bands</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mode</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'single'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">progenitors</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'progenitors.dat'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">add_progenitors</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">add_yoon</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">add_lbvs</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">add_data</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">add_rsg</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">limits</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/sed_plots.html#sed_plot.cmd"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.sed_plots.sed_plot.cmd" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.sed_plots.sed_plot.setup_plot">
+<span class="sig-name descname"><span class="pre">setup_plot</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">size</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">[1.8,</span> <span class="pre">1.5]</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/sed_plots.html#sed_plot.setup_plot"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.sed_plots.sed_plot.setup_plot" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.sed_plots.sed_plot.close_plot">
+<span class="sig-name descname"><span class="pre">close_plot</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">name</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/sed_plots.html#sed_plot.close_plot"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.sed_plots.sed_plot.close_plot" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.sed_plots.sed_plot.setup_ticks">
+<span class="sig-name descname"><span class="pre">setup_ticks</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">ax</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/sed_plots.html#sed_plot.setup_ticks"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.sed_plots.sed_plot.setup_ticks" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.sed_plots.sed_plot.setup_axis_titles">
+<span class="sig-name descname"><span class="pre">setup_axis_titles</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">ax</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">xname</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">yname</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/sed_plots.html#sed_plot.setup_axis_titles"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.sed_plots.sed_plot.setup_axis_titles" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.sed_plots.sed_plot.lightcurve">
+<span class="sig-name descname"><span class="pre">lightcurve</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">sed</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">plot_title</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">''</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/sed_plots.html#sed_plot.lightcurve"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.sed_plots.sed_plot.lightcurve" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.sed_plots.sed_plot.plot_corner">
+<span class="sig-name descname"><span class="pre">plot_corner</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">models</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">plot_blobs</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">notau</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/sed_plots.html#sed_plot.plot_corner"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.sed_plots.sed_plot.plot_corner" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="progenitors.sed.plotting.sed_plots.main">
+<span class="sig-prename descclassname"><span class="pre">progenitors.sed.plotting.sed_plots.</span></span><span class="sig-name descname"><span class="pre">main</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="_modules/progenitors/sed/plotting/sed_plots.html#main"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#progenitors.sed.plotting.sed_plots.main" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+</section>
+</section>
+
+
+          </div>
+          
+        </div>
+      </div>
+      <div class="sphinxsidebar" role="navigation" aria-label="Main">
+        <div class="sphinxsidebarwrapper">
+<h3><a href="index.html">Table of Contents</a></h3>
+<ul class="current">
+<li class="toctree-l1 current"><a class="current reference internal" href="#">SED module (progenitors.sed)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#module-progenitors.sed.analysis">Analysis (sed_fitter, emcee, dynesty)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#module-progenitors.sed.bandpasses">Filter curves</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#module-progenitors.sed.synphot_compat">Synphot compatibility layer</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#module-progenitors.sed.dust">Dust and RSG utilities</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#module-progenitors.sed.constants">Constants</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#module-progenitors.sed.utilities">Utilities</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#module-progenitors.sed.blackbody">Blackbody</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#module-progenitors.sed.plotting">Plotting</a></li>
+</ul>
+</li>
+</ul>
+<div class="relations">
+<h3>Related Topics</h3>
+<ul>
+  <li><a href="index.html">Documentation overview</a><ul>
+      <li>Previous: <a href="index.html" title="previous chapter">Progenitors</a></li>
+  </ul></li>
+</ul>
+</div>
+<search id="searchbox" style="display: none" role="search">
+  <h3 id="searchlabel">Quick search</h3>
+    <div class="searchformwrapper">
+    <form class="search" action="search.html" method="get">
+      <input type="text" name="q" aria-labelledby="searchlabel" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"/>
+      <input type="submit" value="Go" />
+    </form>
+    </div>
+</search>
+<script>document.getElementById('searchbox').style.display = "block"</script>
+        </div>
+      </div>
+      <div class="clearer"></div>
+    </div>
+    <div class="footer">
+      &#169;Progenitors package authors.
+      
+      |
+      Powered by <a href="https://www.sphinx-doc.org/">Sphinx 9.2.0</a>
+      &amp; <a href="https://alabaster.readthedocs.io">Alabaster 1.0.0</a>
+      
+      |
+      <a href="_sources/sed.rst.txt"
+          rel="nofollow">Page source</a>
+    </div>
+
+    
+
+    
+  </body>
+</html>

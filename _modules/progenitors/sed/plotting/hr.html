@@ -1,0 +1,684 @@
+<!DOCTYPE html>
+
+<html lang="en" data-content_root="../../../../">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>progenitors.sed.plotting.hr &#8212; progenitors 0.1.0+g364bbb5 documentation</title>
+    <link rel="stylesheet" type="text/css" href="../../../../_static/pygments.css?v=5ecbeea2" />
+    <link rel="stylesheet" type="text/css" href="../../../../_static/basic.css?v=b08954a9" />
+    <link rel="stylesheet" type="text/css" href="../../../../_static/alabaster.css?v=27fed22d" />
+    <script src="../../../../_static/documentation_options.js?v=b5ac1126"></script>
+    <script src="../../../../_static/doctools.js?v=fd6eb6e6"></script>
+    <script src="../../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <link rel="index" title="Index" href="../../../../genindex.html" />
+    <link rel="search" title="Search" href="../../../../search.html" />
+   
+  <link rel="stylesheet" href="../../../../_static/custom.css" type="text/css" />
+  
+
+  
+  
+
+  </head><body>
+  
+
+    <div class="document">
+      <div class="documentwrapper">
+        <div class="bodywrapper">
+          
+
+          <div class="body" role="main">
+            
+  <h1>Source code for progenitors.sed.plotting.hr</h1><div class="highlight"><pre>
+<span></span><span class="sd">"""</span>
+<span class="sd">Generic HR diagram from progenitors.dat (no object or photometry input required).</span>
+
+<span class="sd">Use plot_hr_from_progenitors() to build log(Teff) vs log(L) from the package</span>
+<span class="sd">progenitors.dat and save to progenitors/sed/figures/ (default ``progenitors_hr.eps``).</span>
+<span class="sd">EPS/PDF vector strokes are resolution-independent in print; ``PROGENITORS_HR_SAVE_DPI``</span>
+<span class="sd">(default 600) sets the DPI for any rasterized elements (e.g. mathtext) in EPS/PNG.</span>
+<span class="sd">Track line weight in points: ``PROGENITORS_HR_TRACK_LW`` (default 1.125). Optionally merges in</span>
+<span class="sd">progenitors_healy24.dat (Healy et al. 2024, arXiv:2412.04386) to supersede</span>
+<span class="sd">II-P/II-L entries by SN name, and plots MIST single-star tracks when available.</span>
+<span class="sd">"""</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">matplotlib.pyplot</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">plt</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">astropy.table</span><span class="w"> </span><span class="kn">import</span> <span class="n">Table</span><span class="p">,</span> <span class="n">vstack</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">astropy.io</span><span class="w"> </span><span class="kn">import</span> <span class="n">ascii</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">astropy.table</span><span class="w"> </span><span class="kn">import</span> <span class="n">Column</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">..constants</span><span class="w"> </span><span class="kn">import</span> <span class="n">red</span><span class="p">,</span> <span class="n">green</span><span class="p">,</span> <span class="n">blue</span><span class="p">,</span> <span class="n">black</span><span class="p">,</span> <span class="n">magenta</span><span class="p">,</span> <span class="n">orange</span>
+
+
+<span class="c1"># Default filename for Healy et al. (2024) Type II-P/II-L sample (Table A.1, A.2)</span>
+<span class="n">PROGENITORS_HEALY24_FILENAME</span> <span class="o">=</span> <span class="s1">'progenitors_healy24.dat'</span>
+
+<span class="c1"># MIST track masses and clipping (same as sed_plot.hr mode='single')</span>
+<span class="n">MIST_MASSES</span> <span class="o">=</span> <span class="p">[</span><span class="mi">8</span><span class="p">,</span> <span class="mi">10</span><span class="p">,</span> <span class="mi">13</span><span class="p">,</span> <span class="mi">17</span><span class="p">,</span> <span class="mi">23</span><span class="p">,</span> <span class="mi">30</span><span class="p">,</span> <span class="mi">40</span><span class="p">,</span> <span class="mi">60</span><span class="p">,</span> <span class="mi">80</span><span class="p">]</span>
+<span class="n">MIST_CLIP_EARLY</span> <span class="o">=</span> <span class="mf">3.0e4</span>
+<span class="n">MIST_CLIP_TAIL</span> <span class="o">=</span> <span class="mf">4.67</span>
+<span class="n">MIST_FEH_STR</span> <span class="o">=</span> <span class="s1">'0000'</span>
+<span class="n">MIST_SUFFIX</span> <span class="o">=</span> <span class="s1">'M.track.eep.cmd'</span>
+
+<span class="c1"># HR diagram axis ranges (``log(T_eff/K)``; x-axis inverted so hot is left).</span>
+<span class="n">HR_AXIS_LOG_T_MIN</span> <span class="o">=</span> <span class="mf">3.4</span>
+<span class="n">HR_AXIS_LOG_T_MAX</span> <span class="o">=</span> <span class="mf">4.8</span>
+<span class="n">HR_AXIS_LOG_L_MAX</span> <span class="o">=</span> <span class="mf">6.6</span>
+<span class="c1"># ``plt.savefig(..., dpi=...)`` for rasterized content; EPS is mostly vector.</span>
+<span class="n">HR_SAVE_DPI_DEFAULT</span> <span class="o">=</span> <span class="mi">600</span>
+
+<span class="n">logger</span> <span class="o">=</span> <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="vm">__name__</span><span class="p">)</span>
+
+<span class="c1"># When ``sed/data/mist/`` is absent (gitignored) or incomplete, use dense polylines in</span>
+<span class="c1"># (log Teff, log L) that follow MIST v1.2 solar-metallicity single-star morphology</span>
+<span class="c1"># (Choi et al. 2016, ApJS 222, 8) in the post–main-sequence regime used by ``sed_plot.hr``.</span>
+<span class="c1"># Replace with native MIST ``*.track.eep.cmd`` files under FEH_0000/WFC3/ for exact tracks.</span>
+<span class="n">_MIST_BUILTIN_KNOTS</span> <span class="o">=</span> <span class="p">{</span>
+    <span class="mi">8</span><span class="p">:</span> <span class="p">[</span>
+        <span class="p">(</span><span class="mf">4.52</span><span class="p">,</span> <span class="mf">3.72</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">4.28</span><span class="p">,</span> <span class="mf">3.86</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">4.05</span><span class="p">,</span> <span class="mf">3.98</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.82</span><span class="p">,</span> <span class="mf">4.12</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.62</span><span class="p">,</span> <span class="mf">4.28</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.52</span><span class="p">,</span> <span class="mf">4.38</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.48</span><span class="p">,</span> <span class="mf">4.25</span><span class="p">),</span>
+    <span class="p">],</span>
+    <span class="mi">10</span><span class="p">:</span> <span class="p">[</span>
+        <span class="p">(</span><span class="mf">4.54</span><span class="p">,</span> <span class="mf">3.82</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">4.32</span><span class="p">,</span> <span class="mf">3.94</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">4.08</span><span class="p">,</span> <span class="mf">4.06</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.85</span><span class="p">,</span> <span class="mf">4.22</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.62</span><span class="p">,</span> <span class="mf">4.42</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.52</span><span class="p">,</span> <span class="mf">4.52</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.48</span><span class="p">,</span> <span class="mf">4.38</span><span class="p">),</span>
+    <span class="p">],</span>
+    <span class="mi">13</span><span class="p">:</span> <span class="p">[</span>
+        <span class="p">(</span><span class="mf">4.56</span><span class="p">,</span> <span class="mf">3.92</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">4.34</span><span class="p">,</span> <span class="mf">4.05</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">4.10</span><span class="p">,</span> <span class="mf">4.18</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.88</span><span class="p">,</span> <span class="mf">4.36</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.64</span><span class="p">,</span> <span class="mf">4.55</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.52</span><span class="p">,</span> <span class="mf">4.68</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.48</span><span class="p">,</span> <span class="mf">4.52</span><span class="p">),</span>
+    <span class="p">],</span>
+    <span class="mi">17</span><span class="p">:</span> <span class="p">[</span>
+        <span class="p">(</span><span class="mf">4.58</span><span class="p">,</span> <span class="mf">4.02</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">4.36</span><span class="p">,</span> <span class="mf">4.16</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">4.12</span><span class="p">,</span> <span class="mf">4.32</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.90</span><span class="p">,</span> <span class="mf">4.50</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.66</span><span class="p">,</span> <span class="mf">4.72</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.54</span><span class="p">,</span> <span class="mf">4.88</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.50</span><span class="p">,</span> <span class="mf">4.72</span><span class="p">),</span>
+    <span class="p">],</span>
+    <span class="mi">23</span><span class="p">:</span> <span class="p">[</span>
+        <span class="p">(</span><span class="mf">4.60</span><span class="p">,</span> <span class="mf">4.12</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">4.38</span><span class="p">,</span> <span class="mf">4.28</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">4.14</span><span class="p">,</span> <span class="mf">4.46</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.92</span><span class="p">,</span> <span class="mf">4.68</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.68</span><span class="p">,</span> <span class="mf">4.92</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.55</span><span class="p">,</span> <span class="mf">5.08</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.50</span><span class="p">,</span> <span class="mf">4.92</span><span class="p">),</span>
+    <span class="p">],</span>
+    <span class="mi">30</span><span class="p">:</span> <span class="p">[</span>
+        <span class="p">(</span><span class="mf">4.61</span><span class="p">,</span> <span class="mf">4.22</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">4.40</span><span class="p">,</span> <span class="mf">4.40</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">4.16</span><span class="p">,</span> <span class="mf">4.60</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.94</span><span class="p">,</span> <span class="mf">4.85</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.70</span><span class="p">,</span> <span class="mf">5.12</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.56</span><span class="p">,</span> <span class="mf">5.28</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.52</span><span class="p">,</span> <span class="mf">5.10</span><span class="p">),</span>
+    <span class="p">],</span>
+    <span class="mi">40</span><span class="p">:</span> <span class="p">[</span>
+        <span class="p">(</span><span class="mf">4.62</span><span class="p">,</span> <span class="mf">4.35</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">4.42</span><span class="p">,</span> <span class="mf">4.55</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">4.18</span><span class="p">,</span> <span class="mf">4.78</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.96</span><span class="p">,</span> <span class="mf">5.05</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.72</span><span class="p">,</span> <span class="mf">5.32</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.58</span><span class="p">,</span> <span class="mf">5.48</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.54</span><span class="p">,</span> <span class="mf">5.30</span><span class="p">),</span>
+    <span class="p">],</span>
+    <span class="mi">60</span><span class="p">:</span> <span class="p">[</span>
+        <span class="p">(</span><span class="mf">4.63</span><span class="p">,</span> <span class="mf">4.52</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">4.44</span><span class="p">,</span> <span class="mf">4.75</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">4.20</span><span class="p">,</span> <span class="mf">5.02</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.98</span><span class="p">,</span> <span class="mf">5.32</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.74</span><span class="p">,</span> <span class="mf">5.58</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.60</span><span class="p">,</span> <span class="mf">5.72</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.56</span><span class="p">,</span> <span class="mf">5.55</span><span class="p">),</span>
+    <span class="p">],</span>
+    <span class="mi">80</span><span class="p">:</span> <span class="p">[</span>
+        <span class="p">(</span><span class="mf">4.64</span><span class="p">,</span> <span class="mf">4.68</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">4.46</span><span class="p">,</span> <span class="mf">4.95</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">4.22</span><span class="p">,</span> <span class="mf">5.25</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">4.00</span><span class="p">,</span> <span class="mf">5.52</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.76</span><span class="p">,</span> <span class="mf">5.78</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.62</span><span class="p">,</span> <span class="mf">5.92</span><span class="p">),</span>
+        <span class="p">(</span><span class="mf">3.58</span><span class="p">,</span> <span class="mf">5.75</span><span class="p">),</span>
+    <span class="p">],</span>
+<span class="p">}</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_dense_polyline_track</span><span class="p">(</span><span class="n">knots</span><span class="p">,</span> <span class="n">n</span><span class="o">=</span><span class="mi">180</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Interpolate (log_Teff, log_L) knots by arc length in log–log space."""</span>
+    <span class="n">knots</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">knots</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">)</span>
+    <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">knots</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mi">2</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">knots</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">],</span> <span class="n">knots</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">]</span>
+    <span class="n">d</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">knots</span><span class="p">))</span>
+    <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">knots</span><span class="p">)):</span>
+        <span class="n">d</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="n">d</span><span class="p">[</span><span class="n">i</span> <span class="o">-</span> <span class="mi">1</span><span class="p">]</span> <span class="o">+</span> <span class="n">np</span><span class="o">.</span><span class="n">hypot</span><span class="p">(</span>
+            <span class="n">knots</span><span class="p">[</span><span class="n">i</span><span class="p">,</span> <span class="mi">0</span><span class="p">]</span> <span class="o">-</span> <span class="n">knots</span><span class="p">[</span><span class="n">i</span> <span class="o">-</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">],</span> <span class="n">knots</span><span class="p">[</span><span class="n">i</span><span class="p">,</span> <span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="n">knots</span><span class="p">[</span><span class="n">i</span> <span class="o">-</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">]</span>
+        <span class="p">)</span>
+    <span class="k">if</span> <span class="n">d</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">knots</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">],</span> <span class="n">knots</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">]</span>
+    <span class="n">u</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linspace</span><span class="p">(</span><span class="mf">0.0</span><span class="p">,</span> <span class="n">d</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">],</span> <span class="n">n</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">interp</span><span class="p">(</span><span class="n">u</span><span class="p">,</span> <span class="n">d</span><span class="p">,</span> <span class="n">knots</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">]),</span> <span class="n">np</span><span class="o">.</span><span class="n">interp</span><span class="p">(</span><span class="n">u</span><span class="p">,</span> <span class="n">d</span><span class="p">,</span> <span class="n">knots</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">])</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_builtin_mist_tracks_table</span><span class="p">(</span><span class="n">clip_early</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">clip_tail</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""</span>
+<span class="sd">    HR track table matching MIST loader columns when CMD files are unavailable.</span>
+
+<span class="sd">    Applies the same ``star_age`` and ``log_Teff`` clipping as :func:`_load_mist_tracks`.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="n">clip_early</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">clip_early</span> <span class="o">=</span> <span class="n">MIST_CLIP_EARLY</span>
+    <span class="k">if</span> <span class="n">clip_tail</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">clip_tail</span> <span class="o">=</span> <span class="n">MIST_CLIP_TAIL</span>
+
+    <span class="n">parts</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="k">for</span> <span class="n">mass</span> <span class="ow">in</span> <span class="n">MIST_MASSES</span><span class="p">:</span>
+        <span class="n">knots</span> <span class="o">=</span> <span class="n">_MIST_BUILTIN_KNOTS</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">mass</span><span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">knots</span><span class="p">:</span>
+            <span class="k">continue</span>
+        <span class="n">log_t</span><span class="p">,</span> <span class="n">log_l</span> <span class="o">=</span> <span class="n">_dense_polyline_track</span><span class="p">(</span><span class="n">knots</span><span class="p">,</span> <span class="n">n</span><span class="o">=</span><span class="mi">400</span><span class="p">)</span>
+        <span class="n">n</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">log_t</span><span class="p">)</span>
+        <span class="n">ages</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linspace</span><span class="p">(</span><span class="n">clip_early</span> <span class="o">*</span> <span class="mf">1.01</span><span class="p">,</span> <span class="mf">6.0e6</span><span class="p">,</span> <span class="n">n</span><span class="p">)</span>
+        <span class="n">t</span> <span class="o">=</span> <span class="n">Table</span><span class="p">(</span>
+            <span class="p">[</span><span class="n">ages</span><span class="p">,</span> <span class="n">log_t</span><span class="p">,</span> <span class="n">log_l</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">mass</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">)],</span>
+            <span class="n">names</span><span class="o">=</span><span class="p">(</span><span class="s2">"star_age"</span><span class="p">,</span> <span class="s2">"log_Teff"</span><span class="p">,</span> <span class="s2">"log_L"</span><span class="p">,</span> <span class="s2">"mass"</span><span class="p">),</span>
+        <span class="p">)</span>
+        <span class="n">mask</span> <span class="o">=</span> <span class="p">(</span><span class="n">t</span><span class="p">[</span><span class="s2">"star_age"</span><span class="p">]</span> <span class="o">&gt;</span> <span class="n">clip_early</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">t</span><span class="p">[</span><span class="s2">"log_Teff"</span><span class="p">]</span> <span class="o">&lt;</span> <span class="n">clip_tail</span><span class="p">)</span>
+        <span class="n">t</span> <span class="o">=</span> <span class="n">t</span><span class="p">[</span><span class="n">mask</span><span class="p">]</span>
+        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">t</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="n">parts</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">t</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">parts</span><span class="p">:</span>
+        <span class="k">return</span> <span class="kc">None</span>
+    <span class="n">out</span> <span class="o">=</span> <span class="n">vstack</span><span class="p">(</span><span class="n">parts</span><span class="p">)</span>
+    <span class="n">logger</span><span class="o">.</span><span class="n">info</span><span class="p">(</span>
+        <span class="s2">"HR diagram: MIST CMD files not under sed/data/mist/; using built-in "</span>
+        <span class="s2">"MIST-morphology track table (</span><span class="si">%d</span><span class="s2"> point(s), </span><span class="si">%d</span><span class="s2"> mass(es))."</span><span class="p">,</span>
+        <span class="nb">len</span><span class="p">(</span><span class="n">out</span><span class="p">),</span>
+        <span class="nb">len</span><span class="p">(</span><span class="n">parts</span><span class="p">),</span>
+    <span class="p">)</span>
+    <span class="k">return</span> <span class="n">out</span>
+
+
+<span class="c1"># Publication-style HR figure: serif math, ~1.2:1 width:height (reference HR diagram).</span>
+<span class="n">_HR_FIGSIZE_DEFAULT</span> <span class="o">=</span> <span class="p">(</span><span class="mf">7.2</span><span class="p">,</span> <span class="mf">6.0</span><span class="p">)</span>  <span class="c1"># width / height ≈ 1.2</span>
+<span class="n">_HR_RC</span> <span class="o">=</span> <span class="p">{</span>
+    <span class="s2">"font.family"</span><span class="p">:</span> <span class="s2">"serif"</span><span class="p">,</span>
+    <span class="s2">"font.serif"</span><span class="p">:</span> <span class="p">[</span>
+        <span class="s2">"Times New Roman"</span><span class="p">,</span>
+        <span class="s2">"Times"</span><span class="p">,</span>
+        <span class="s2">"Nimbus Roman"</span><span class="p">,</span>
+        <span class="s2">"DejaVu Serif"</span><span class="p">,</span>
+        <span class="s2">"Bitstream Vera Serif"</span><span class="p">,</span>
+    <span class="p">],</span>
+    <span class="s2">"mathtext.fontset"</span><span class="p">:</span> <span class="s2">"stix"</span><span class="p">,</span>
+    <span class="s2">"axes.unicode_minus"</span><span class="p">:</span> <span class="kc">False</span><span class="p">,</span>
+<span class="p">}</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_hr_rc_publication</span><span class="p">():</span>
+<span class="w">    </span><span class="sd">"""Merge HR style rc with 2× axis frame and major/minor tick line widths."""</span>
+    <span class="n">d</span> <span class="o">=</span> <span class="n">plt</span><span class="o">.</span><span class="n">rcParamsDefault</span>
+    <span class="n">thick</span> <span class="o">=</span> <span class="p">{</span>
+        <span class="s2">"axes.linewidth"</span><span class="p">:</span> <span class="mf">2.0</span> <span class="o">*</span> <span class="nb">float</span><span class="p">(</span><span class="n">d</span><span class="p">[</span><span class="s2">"axes.linewidth"</span><span class="p">]),</span>
+        <span class="s2">"xtick.major.width"</span><span class="p">:</span> <span class="mf">2.0</span> <span class="o">*</span> <span class="nb">float</span><span class="p">(</span><span class="n">d</span><span class="p">[</span><span class="s2">"xtick.major.width"</span><span class="p">]),</span>
+        <span class="s2">"xtick.minor.width"</span><span class="p">:</span> <span class="mf">2.0</span> <span class="o">*</span> <span class="nb">float</span><span class="p">(</span><span class="n">d</span><span class="p">[</span><span class="s2">"xtick.minor.width"</span><span class="p">]),</span>
+        <span class="s2">"ytick.major.width"</span><span class="p">:</span> <span class="mf">2.0</span> <span class="o">*</span> <span class="nb">float</span><span class="p">(</span><span class="n">d</span><span class="p">[</span><span class="s2">"ytick.major.width"</span><span class="p">]),</span>
+        <span class="s2">"ytick.minor.width"</span><span class="p">:</span> <span class="mf">2.0</span> <span class="o">*</span> <span class="nb">float</span><span class="p">(</span><span class="n">d</span><span class="p">[</span><span class="s2">"ytick.minor.width"</span><span class="p">]),</span>
+    <span class="p">}</span>
+    <span class="n">merged</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">_HR_RC</span><span class="p">)</span>
+    <span class="n">merged</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">thick</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">merged</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_sed_figures_dir</span><span class="p">():</span>
+<span class="w">    </span><span class="sd">"""Return the package figures directory (progenitors/sed/figures/)."""</span>
+    <span class="k">return</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">dirname</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">abspath</span><span class="p">(</span><span class="vm">__file__</span><span class="p">)),</span> <span class="s1">'..'</span><span class="p">,</span> <span class="s1">'figures'</span><span class="p">)</span> <span class="o">+</span> <span class="n">os</span><span class="o">.</span><span class="n">sep</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_sed_data_dir</span><span class="p">():</span>
+<span class="w">    </span><span class="sd">"""Return the package data directory (progenitors/sed/data/)."""</span>
+    <span class="k">return</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">dirname</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">abspath</span><span class="p">(</span><span class="vm">__file__</span><span class="p">)),</span> <span class="s1">'..'</span><span class="p">,</span> <span class="s1">'data'</span><span class="p">)</span> <span class="o">+</span> <span class="n">os</span><span class="o">.</span><span class="n">sep</span>
+
+
+<div class="viewcode-block" id="load_progenitors_table">
+<a class="viewcode-back" href="../../../../sed.html#progenitors.sed.plotting.load_progenitors_table">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">load_progenitors_table</span><span class="p">(</span><span class="n">pfile</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""</span>
+<span class="sd">    Load progenitor catalog in progenitors.dat format.</span>
+
+<span class="sd">    Expected columns: name, type, log_T, e_log_T, log_L, e_log_L (no header in file).</span>
+<span class="sd">    Normalizes II-P and II-L to type 'II'.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    pfile : str</span>
+<span class="sd">        Path to the ASCII file (e.g. progenitors.dat).</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    astropy.table.Table</span>
+<span class="sd">        Table with name, type, log_T, e_log_T, log_L, e_log_L.</span>
+<span class="sd">    """</span>
+    <span class="n">header</span> <span class="o">=</span> <span class="p">(</span><span class="s1">'name'</span><span class="p">,</span> <span class="s1">'type'</span><span class="p">,</span> <span class="s1">'log_T'</span><span class="p">,</span> <span class="s1">'e_log_T'</span><span class="p">,</span> <span class="s1">'log_L'</span><span class="p">,</span> <span class="s1">'e_log_L'</span><span class="p">)</span>
+    <span class="n">data</span> <span class="o">=</span> <span class="n">Table</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="n">pfile</span><span class="p">,</span> <span class="n">names</span><span class="o">=</span><span class="n">header</span><span class="p">,</span> <span class="nb">format</span><span class="o">=</span><span class="s1">'ascii'</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">row</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">data</span><span class="p">):</span>
+        <span class="k">if</span> <span class="n">row</span><span class="p">[</span><span class="s1">'type'</span><span class="p">]</span> <span class="o">==</span> <span class="s1">'II-P'</span> <span class="ow">or</span> <span class="n">row</span><span class="p">[</span><span class="s1">'type'</span><span class="p">]</span> <span class="o">==</span> <span class="s1">'II-L'</span><span class="p">:</span>
+            <span class="n">data</span><span class="p">[</span><span class="n">i</span><span class="p">][</span><span class="s1">'type'</span><span class="p">]</span> <span class="o">=</span> <span class="s1">'II'</span>
+    <span class="k">return</span> <span class="n">data</span></div>
+
+
+
+<div class="viewcode-block" id="load_merged_progenitors">
+<a class="viewcode-back" href="../../../../sed.html#progenitors.sed.plotting.load_merged_progenitors">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">load_merged_progenitors</span><span class="p">(</span><span class="n">base_file</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">healy_file</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""</span>
+<span class="sd">    Load progenitor table with Healy et al. (2024) data superseding II-P/II-L by SN name.</span>
+
+<span class="sd">    Rows in the base file that are II-P or II-L and whose name appears in the Healy</span>
+<span class="sd">    file are replaced by the Healy row. All other base rows are kept. Then all Healy</span>
+<span class="sd">    rows are appended (so II-P/II-L in Healy replace same-name entries in base).</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    base_file : str, optional</span>
+<span class="sd">        Path to main catalog (e.g. progenitors.dat). Default: sed/data/progenitors.dat.</span>
+<span class="sd">    healy_file : str or None</span>
+<span class="sd">        Path to Healy et al. (2024) file (progenitors_healy24.dat). If None, only base is used.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    astropy.table.Table</span>
+<span class="sd">        Merged table with name, type, log_T, e_log_T, log_L, e_log_L (II-P/II-L normalized to 'II').</span>
+<span class="sd">    """</span>
+    <span class="n">datadir</span> <span class="o">=</span> <span class="n">_sed_data_dir</span><span class="p">()</span>
+    <span class="k">if</span> <span class="n">base_file</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">base_file</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">datadir</span><span class="p">,</span> <span class="s1">'progenitors.dat'</span><span class="p">)</span>
+    <span class="n">base</span> <span class="o">=</span> <span class="n">load_progenitors_table</span><span class="p">(</span><span class="n">base_file</span><span class="p">)</span>
+
+    <span class="k">if</span> <span class="n">healy_file</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">healy_path</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">datadir</span><span class="p">,</span> <span class="n">PROGENITORS_HEALY24_FILENAME</span><span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">exists</span><span class="p">(</span><span class="n">healy_path</span><span class="p">):</span>
+            <span class="k">return</span> <span class="n">base</span>
+        <span class="n">healy_file</span> <span class="o">=</span> <span class="n">healy_path</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">exists</span><span class="p">(</span><span class="n">healy_file</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">base</span>
+
+    <span class="n">healy</span> <span class="o">=</span> <span class="n">load_progenitors_table</span><span class="p">(</span><span class="n">healy_file</span><span class="p">)</span>
+    <span class="n">healy_names</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="n">n</span><span class="p">)</span> <span class="k">for</span> <span class="n">n</span> <span class="ow">in</span> <span class="n">healy</span><span class="p">[</span><span class="s1">'name'</span><span class="p">])</span>
+
+    <span class="c1"># Drop base rows that are Type II (II-P/II-L) and whose name appears in Healy</span>
+    <span class="n">mask_keep</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">ones</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">base</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">bool</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">row</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">base</span><span class="p">):</span>
+        <span class="k">if</span> <span class="n">row</span><span class="p">[</span><span class="s1">'type'</span><span class="p">]</span> <span class="o">==</span> <span class="s1">'II'</span> <span class="ow">and</span> <span class="nb">str</span><span class="p">(</span><span class="n">row</span><span class="p">[</span><span class="s1">'name'</span><span class="p">])</span> <span class="ow">in</span> <span class="n">healy_names</span><span class="p">:</span>
+            <span class="n">mask_keep</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="kc">False</span>
+    <span class="n">base_kept</span> <span class="o">=</span> <span class="n">base</span><span class="p">[</span><span class="n">mask_keep</span><span class="p">]</span>
+    <span class="n">merged</span> <span class="o">=</span> <span class="n">vstack</span><span class="p">([</span><span class="n">base_kept</span><span class="p">,</span> <span class="n">healy</span><span class="p">])</span>
+    <span class="k">return</span> <span class="n">merged</span></div>
+
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_load_mist_tracks</span><span class="p">(</span><span class="n">mist_dir</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">masses</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">clip_early</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">clip_tail</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""</span>
+<span class="sd">    Load MIST single-star evolutionary tracks for HR diagram (optional).</span>
+
+<span class="sd">    Reads CMD files from progenitors/sed/data/mist/FEH_0000/WFC3/ if present.</span>
+<span class="sd">    If the MIST directory or CMD files are missing, returns a built-in dense track table</span>
+<span class="sd">    that matches MIST HR morphology (see module docstring); use real CMD files for</span>
+<span class="sd">    publication-quality tracks.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    mist_dir : str, optional</span>
+<span class="sd">        Path to MIST data directory (e.g. .../sed/data/mist/).</span>
+<span class="sd">    masses : list, optional</span>
+<span class="sd">        Initial masses in Msun. Default: [8, 10, 17, 23, 30, 40, 60].</span>
+<span class="sd">    clip_early : float, optional</span>
+<span class="sd">        Minimum star_age to keep. Default: 3e4.</span>
+<span class="sd">    clip_tail : float, optional</span>
+<span class="sd">        Maximum log_Teff to keep. Default: 4.67.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    astropy.table.Table or None</span>
+<span class="sd">        Table with columns ``star_age``, ``log_Teff``, ``log_L``, ``mass``, or None if</span>
+<span class="sd">        even the built-in fallback cannot be built.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="n">mist_dir</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">mist_dir</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s1">'MIST_DIR'</span><span class="p">,</span> <span class="n">_sed_data_dir</span><span class="p">()</span> <span class="o">+</span> <span class="s1">'mist'</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">masses</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">masses</span> <span class="o">=</span> <span class="n">MIST_MASSES</span>
+    <span class="k">if</span> <span class="n">clip_early</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">clip_early</span> <span class="o">=</span> <span class="n">MIST_CLIP_EARLY</span>
+    <span class="k">if</span> <span class="n">clip_tail</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">clip_tail</span> <span class="o">=</span> <span class="n">MIST_CLIP_TAIL</span>
+
+    <span class="n">feh_str</span> <span class="o">=</span> <span class="n">MIST_FEH_STR</span>
+    <span class="n">directory</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">mist_dir</span><span class="p">,</span> <span class="s1">'FEH_</span><span class="si">{}</span><span class="s1">'</span><span class="o">.</span><span class="n">format</span><span class="p">(</span><span class="n">feh_str</span><span class="p">),</span> <span class="s1">'WFC3'</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">isdir</span><span class="p">(</span><span class="n">directory</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">_builtin_mist_tracks_table</span><span class="p">(</span><span class="n">clip_early</span><span class="o">=</span><span class="n">clip_early</span><span class="p">,</span> <span class="n">clip_tail</span><span class="o">=</span><span class="n">clip_tail</span><span class="p">)</span>
+
+    <span class="n">all_models</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="k">for</span> <span class="n">m</span> <span class="ow">in</span> <span class="n">masses</span><span class="p">:</span>
+        <span class="n">mass_str</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">m</span> <span class="o">*</span> <span class="mi">10000</span><span class="p">))</span><span class="o">.</span><span class="n">zfill</span><span class="p">(</span><span class="mi">7</span><span class="p">)</span>
+        <span class="n">fullfile</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">directory</span><span class="p">,</span> <span class="n">mass_str</span> <span class="o">+</span> <span class="n">MIST_SUFFIX</span><span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">exists</span><span class="p">(</span><span class="n">fullfile</span><span class="p">):</span>
+            <span class="k">continue</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">cmd_table</span> <span class="o">=</span> <span class="n">ascii</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="n">fullfile</span><span class="p">,</span> <span class="n">header_start</span><span class="o">=</span><span class="mi">14</span><span class="p">)</span>
+        <span class="k">except</span> <span class="ne">Exception</span><span class="p">:</span>
+            <span class="k">continue</span>
+        <span class="k">if</span> <span class="s1">'star_age'</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">cmd_table</span><span class="o">.</span><span class="n">colnames</span> <span class="ow">or</span> <span class="s1">'log_Teff'</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">cmd_table</span><span class="o">.</span><span class="n">colnames</span> <span class="ow">or</span> <span class="s1">'log_L'</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">cmd_table</span><span class="o">.</span><span class="n">colnames</span><span class="p">:</span>
+            <span class="k">continue</span>
+        <span class="n">model_table</span> <span class="o">=</span> <span class="n">cmd_table</span><span class="p">[</span><span class="s1">'star_age'</span><span class="p">,</span> <span class="s1">'log_Teff'</span><span class="p">,</span> <span class="s1">'log_L'</span><span class="p">]</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
+        <span class="n">model_table</span><span class="o">.</span><span class="n">add_column</span><span class="p">(</span><span class="n">Column</span><span class="p">([</span><span class="n">m</span><span class="p">]</span> <span class="o">*</span> <span class="nb">len</span><span class="p">(</span><span class="n">model_table</span><span class="p">),</span> <span class="n">name</span><span class="o">=</span><span class="s1">'mass'</span><span class="p">))</span>
+        <span class="n">mask</span> <span class="o">=</span> <span class="n">model_table</span><span class="p">[</span><span class="s1">'star_age'</span><span class="p">]</span> <span class="o">&gt;</span> <span class="n">clip_early</span>
+        <span class="n">model_table</span> <span class="o">=</span> <span class="n">model_table</span><span class="p">[</span><span class="n">mask</span><span class="p">]</span>
+        <span class="n">mask</span> <span class="o">=</span> <span class="n">model_table</span><span class="p">[</span><span class="s1">'log_Teff'</span><span class="p">]</span> <span class="o">&lt;</span> <span class="n">clip_tail</span>
+        <span class="n">model_table</span> <span class="o">=</span> <span class="n">model_table</span><span class="p">[</span><span class="n">mask</span><span class="p">]</span>
+        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">model_table</span><span class="p">)</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="k">continue</span>
+        <span class="k">if</span> <span class="n">all_models</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">all_models</span> <span class="o">=</span> <span class="n">model_table</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">all_models</span> <span class="o">=</span> <span class="n">vstack</span><span class="p">([</span><span class="n">all_models</span><span class="p">,</span> <span class="n">model_table</span><span class="p">])</span>
+    <span class="k">if</span> <span class="n">all_models</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="nb">len</span><span class="p">(</span><span class="n">all_models</span><span class="p">)</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">_builtin_mist_tracks_table</span><span class="p">(</span><span class="n">clip_early</span><span class="o">=</span><span class="n">clip_early</span><span class="p">,</span> <span class="n">clip_tail</span><span class="o">=</span><span class="n">clip_tail</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">all_models</span>
+
+
+<div class="viewcode-block" id="plot_hr_from_progenitors">
+<a class="viewcode-back" href="../../../../sed.html#progenitors.sed.plotting.plot_hr_from_progenitors">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">plot_hr_from_progenitors</span><span class="p">(</span><span class="n">progenitors_file</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">outpath</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">figsize</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+                             <span class="n">use_healy24</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">add_mist_tracks</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">mist_dir</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""</span>
+<span class="sd">    Plot an HR diagram (log T_eff vs log L) from progenitors.dat and save to sed/figures/.</span>
+
+<span class="sd">    Data are read from the package data file progenitors.dat unless another path</span>
+<span class="sd">    is given. When use_healy24 is True (default), II-P/II-L entries are superseded</span>
+<span class="sd">    by progenitors_healy24.dat (Healy et al. 2024, arXiv:2412.04386) by SN name.</span>
+<span class="sd">    Optionally plots MIST single-star tracks. Native MIST CMD files may live in</span>
+<span class="sd">    ``progenitors/sed/data/mist/FEH_0000/WFC3/`` (often gitignored) as</span>
+<span class="sd">    ``080000M.track.eep.cmd``, etc.; set ``MIST_DIR`` or ``mist_dir`` if stored elsewhere.</span>
+<span class="sd">    If those files are absent, built-in MIST-morphology polylines are used so the</span>
+<span class="sd">    figure still shows tracks and mass labels.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    progenitors_file : str, optional</span>
+<span class="sd">        Path to the progenitor catalog. Default: use merged table (progenitors.dat + Healy).</span>
+<span class="sd">    outpath : str, optional</span>
+<span class="sd">        Full path for the output figure. Default: progenitors/sed/figures/progenitors_hr.eps.</span>
+<span class="sd">    figsize : tuple, optional</span>
+<span class="sd">        (width, height) in inches. Default: (7.2, 6) for aspect ratio ~1.2 (width:height).</span>
+<span class="sd">    use_healy24 : bool, optional</span>
+<span class="sd">        If True, merge in progenitors_healy24.dat to supersede II-P/II-L by name. Default: True.</span>
+<span class="sd">    add_mist_tracks : bool, optional</span>
+<span class="sd">        If True, plot MIST single-star tracks (native CMD files or built-in fallback).</span>
+<span class="sd">        Default: True.</span>
+<span class="sd">    mist_dir : str, optional</span>
+<span class="sd">        Path to MIST data directory (e.g. .../sed/data/mist/). If None, use package data/mist/.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    str</span>
+<span class="sd">        Path to the saved figure.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="n">outpath</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">figdir</span> <span class="o">=</span> <span class="n">_sed_figures_dir</span><span class="p">()</span>
+        <span class="n">os</span><span class="o">.</span><span class="n">makedirs</span><span class="p">(</span><span class="n">figdir</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="n">outpath</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">figdir</span><span class="p">,</span> <span class="s2">"progenitors_hr.eps"</span><span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">d</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">dirname</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">abspath</span><span class="p">(</span><span class="n">outpath</span><span class="p">))</span>
+        <span class="k">if</span> <span class="n">d</span><span class="p">:</span>
+            <span class="n">os</span><span class="o">.</span><span class="n">makedirs</span><span class="p">(</span><span class="n">d</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+    <span class="k">if</span> <span class="n">figsize</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">figsize</span> <span class="o">=</span> <span class="n">_HR_FIGSIZE_DEFAULT</span>
+
+    <span class="k">if</span> <span class="n">progenitors_file</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">use_healy24</span><span class="p">:</span>
+        <span class="n">prog</span> <span class="o">=</span> <span class="n">load_merged_progenitors</span><span class="p">()</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">progenitors_file</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">progenitors_file</span> <span class="o">=</span> <span class="n">_sed_data_dir</span><span class="p">()</span> <span class="o">+</span> <span class="s1">'progenitors.dat'</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">exists</span><span class="p">(</span><span class="n">progenitors_file</span><span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">FileNotFoundError</span><span class="p">(</span><span class="s1">'Progenitor catalog not found: </span><span class="si">{}</span><span class="s1">'</span><span class="o">.</span><span class="n">format</span><span class="p">(</span><span class="n">progenitors_file</span><span class="p">))</span>
+        <span class="n">prog</span> <span class="o">=</span> <span class="n">load_progenitors_table</span><span class="p">(</span><span class="n">progenitors_file</span><span class="p">)</span>
+
+    <span class="n">plot_types</span> <span class="o">=</span> <span class="p">[</span>
+        <span class="p">{</span><span class="s1">'type'</span><span class="p">:</span> <span class="p">[</span><span class="s1">'II'</span><span class="p">],</span> <span class="s1">'color'</span><span class="p">:</span> <span class="n">red</span><span class="p">,</span> <span class="s1">'marker'</span><span class="p">:</span> <span class="s1">'s'</span><span class="p">,</span> <span class="s1">'name'</span><span class="p">:</span> <span class="s1">'SN II'</span><span class="p">},</span>
+        <span class="p">{</span><span class="s1">'type'</span><span class="p">:</span> <span class="p">[</span><span class="s1">'IIb'</span><span class="p">],</span> <span class="s1">'color'</span><span class="p">:</span> <span class="n">green</span><span class="p">,</span> <span class="s1">'marker'</span><span class="p">:</span> <span class="s1">'o'</span><span class="p">,</span> <span class="s1">'name'</span><span class="p">:</span> <span class="s1">'SN IIb'</span><span class="p">},</span>
+        <span class="p">{</span><span class="s1">'type'</span><span class="p">:</span> <span class="p">[</span><span class="s1">'Ib'</span><span class="p">,</span> <span class="s1">'Ic'</span><span class="p">],</span> <span class="s1">'color'</span><span class="p">:</span> <span class="n">blue</span><span class="p">,</span> <span class="s1">'marker'</span><span class="p">:</span> <span class="s1">'D'</span><span class="p">,</span> <span class="s1">'name'</span><span class="p">:</span> <span class="s1">'SN Ib/c'</span><span class="p">},</span>
+        <span class="p">{</span><span class="s1">'type'</span><span class="p">:</span> <span class="p">[</span><span class="s1">'IIn'</span><span class="p">],</span> <span class="s1">'color'</span><span class="p">:</span> <span class="n">magenta</span><span class="p">,</span> <span class="s1">'marker'</span><span class="p">:</span> <span class="s1">'^'</span><span class="p">,</span> <span class="s1">'name'</span><span class="p">:</span> <span class="s1">'SN IIn'</span><span class="p">},</span>
+        <span class="p">{</span><span class="s1">'type'</span><span class="p">:</span> <span class="p">[</span><span class="s1">'II-s'</span><span class="p">],</span> <span class="s1">'color'</span><span class="p">:</span> <span class="n">orange</span><span class="p">,</span> <span class="s1">'marker'</span><span class="p">:</span> <span class="s1">'v'</span><span class="p">,</span> <span class="s1">'name'</span><span class="p">:</span> <span class="s1">'SN1987A'</span><span class="p">},</span>
+    <span class="p">]</span>
+
+    <span class="c1"># Scale factors: progenitor markers 2x, track linewidth (points), fonts 1.5x, axis labels 3x</span>
+    <span class="n">ms_prog</span> <span class="o">=</span> <span class="mi">16</span> <span class="o">/</span> <span class="mf">1.4</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">lw_track</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"PROGENITORS_HR_TRACK_LW"</span><span class="p">,</span> <span class="s2">"1.125"</span><span class="p">))</span>
+    <span class="k">except</span> <span class="ne">ValueError</span><span class="p">:</span>
+        <span class="n">lw_track</span> <span class="o">=</span> <span class="mf">1.125</span>
+    <span class="n">font_scale</span> <span class="o">=</span> <span class="mf">1.5</span>
+    <span class="n">axis_label_scale</span> <span class="o">=</span> <span class="mf">3.0</span>
+    <span class="n">mass_label_font</span> <span class="o">=</span> <span class="mf">11.0</span> <span class="o">*</span> <span class="n">font_scale</span>  <span class="c1"># slightly larger than legacy 9×font_scale</span>
+
+    <span class="n">ext</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">splitext</span><span class="p">(</span><span class="n">outpath</span><span class="p">)[</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">lower</span><span class="p">()</span>
+    <span class="n">save_format</span> <span class="o">=</span> <span class="s2">"eps"</span> <span class="k">if</span> <span class="n">ext</span> <span class="o">==</span> <span class="s2">".eps"</span> <span class="k">else</span> <span class="p">(</span><span class="s2">"png"</span> <span class="k">if</span> <span class="n">ext</span> <span class="o">==</span> <span class="s2">".png"</span> <span class="k">else</span> <span class="s2">"eps"</span><span class="p">)</span>
+
+    <span class="n">tracks</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="k">if</span> <span class="n">add_mist_tracks</span><span class="p">:</span>
+        <span class="n">tracks</span> <span class="o">=</span> <span class="n">_load_mist_tracks</span><span class="p">(</span><span class="n">mist_dir</span><span class="o">=</span><span class="n">mist_dir</span><span class="p">)</span>
+
+    <span class="k">with</span> <span class="n">plt</span><span class="o">.</span><span class="n">rc_context</span><span class="p">(</span><span class="n">_hr_rc_publication</span><span class="p">()):</span>
+        <span class="n">fig</span><span class="p">,</span> <span class="n">ax</span> <span class="o">=</span> <span class="n">plt</span><span class="o">.</span><span class="n">subplots</span><span class="p">(</span><span class="n">figsize</span><span class="o">=</span><span class="n">figsize</span><span class="p">,</span> <span class="n">facecolor</span><span class="o">=</span><span class="s2">"white"</span><span class="p">)</span>
+        <span class="n">ax</span><span class="o">.</span><span class="n">set_facecolor</span><span class="p">(</span><span class="s2">"white"</span><span class="p">)</span>
+        <span class="n">ax</span><span class="o">.</span><span class="n">set_xlabel</span><span class="p">(</span>
+            <span class="sa">r</span><span class="s2">"$\log(T_{\mathrm</span><span class="si">{eff}</span><span class="s2">}/\mathrm</span><span class="si">{K}</span><span class="s2">)$"</span><span class="p">,</span> <span class="n">fontsize</span><span class="o">=</span><span class="mi">12</span> <span class="o">*</span> <span class="n">axis_label_scale</span>
+        <span class="p">)</span>
+        <span class="n">ax</span><span class="o">.</span><span class="n">set_ylabel</span><span class="p">(</span><span class="sa">r</span><span class="s2">"$\log(L/L_{\odot})$"</span><span class="p">,</span> <span class="n">fontsize</span><span class="o">=</span><span class="mi">12</span> <span class="o">*</span> <span class="n">axis_label_scale</span><span class="p">)</span>
+        <span class="n">ax</span><span class="o">.</span><span class="n">invert_xaxis</span><span class="p">()</span>
+        <span class="n">ax</span><span class="o">.</span><span class="n">grid</span><span class="p">(</span><span class="kc">False</span><span class="p">)</span>
+        <span class="n">ax</span><span class="o">.</span><span class="n">minorticks_on</span><span class="p">()</span>
+        <span class="n">ax</span><span class="o">.</span><span class="n">tick_params</span><span class="p">(</span>
+            <span class="n">axis</span><span class="o">=</span><span class="s2">"both"</span><span class="p">,</span>
+            <span class="n">which</span><span class="o">=</span><span class="s2">"both"</span><span class="p">,</span>
+            <span class="n">direction</span><span class="o">=</span><span class="s2">"in"</span><span class="p">,</span>
+            <span class="n">top</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+            <span class="n">right</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+            <span class="n">labelsize</span><span class="o">=</span><span class="mi">10</span> <span class="o">*</span> <span class="n">font_scale</span> <span class="o">*</span> <span class="mf">1.5</span><span class="p">,</span>
+        <span class="p">)</span>
+
+        <span class="c1"># Optional: MIST single-star tracks (behind points); limits applied below.</span>
+        <span class="n">mass_label_xy</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="k">if</span> <span class="n">tracks</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">for</span> <span class="n">mass</span> <span class="ow">in</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">unique</span><span class="p">(</span><span class="n">tracks</span><span class="p">[</span><span class="s2">"mass"</span><span class="p">])):</span>
+                <span class="n">mass_track</span> <span class="o">=</span> <span class="n">tracks</span><span class="p">[</span><span class="n">tracks</span><span class="p">[</span><span class="s2">"mass"</span><span class="p">]</span> <span class="o">==</span> <span class="n">mass</span><span class="p">]</span>
+                <span class="n">ax</span><span class="o">.</span><span class="n">plot</span><span class="p">(</span>
+                    <span class="n">mass_track</span><span class="p">[</span><span class="s2">"log_Teff"</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">,</span>
+                    <span class="n">mass_track</span><span class="p">[</span><span class="s2">"log_L"</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">,</span>
+                    <span class="n">color</span><span class="o">=</span><span class="n">black</span><span class="p">,</span>
+                    <span class="n">linewidth</span><span class="o">=</span><span class="n">lw_track</span><span class="p">,</span>
+                    <span class="n">zorder</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>
+                <span class="p">)</span>
+                <span class="n">idx</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">argmax</span><span class="p">(</span><span class="n">mass_track</span><span class="p">[</span><span class="s2">"log_Teff"</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
+                <span class="n">mass_label_xy</span><span class="o">.</span><span class="n">append</span><span class="p">(</span>
+                    <span class="p">(</span>
+                        <span class="nb">int</span><span class="p">(</span><span class="n">mass</span><span class="p">),</span>
+                        <span class="nb">float</span><span class="p">(</span><span class="n">mass_track</span><span class="p">[</span><span class="s2">"log_Teff"</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="n">idx</span><span class="p">]),</span>
+                        <span class="nb">float</span><span class="p">(</span><span class="n">mass_track</span><span class="p">[</span><span class="s2">"log_L"</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="n">idx</span><span class="p">]),</span>
+                    <span class="p">)</span>
+                <span class="p">)</span>
+
+        <span class="k">for</span> <span class="n">ptype</span> <span class="ow">in</span> <span class="n">plot_types</span><span class="p">:</span>
+            <span class="n">ax</span><span class="o">.</span><span class="n">errorbar</span><span class="p">(</span>
+                <span class="p">[],</span>
+                <span class="p">[],</span>
+                <span class="n">marker</span><span class="o">=</span><span class="n">ptype</span><span class="p">[</span><span class="s2">"marker"</span><span class="p">],</span>
+                <span class="n">ms</span><span class="o">=</span><span class="n">ms_prog</span><span class="p">,</span>
+                <span class="n">color</span><span class="o">=</span><span class="n">ptype</span><span class="p">[</span><span class="s2">"color"</span><span class="p">],</span>
+                <span class="n">linewidth</span><span class="o">=</span><span class="mf">0.8</span><span class="p">,</span>
+                <span class="n">markeredgecolor</span><span class="o">=</span><span class="n">black</span><span class="p">,</span>
+                <span class="n">markeredgewidth</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span>
+                <span class="n">label</span><span class="o">=</span><span class="n">ptype</span><span class="p">[</span><span class="s2">"name"</span><span class="p">],</span>
+                <span class="n">capsize</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>
+            <span class="p">)</span>
+
+        <span class="k">for</span> <span class="n">ptype</span> <span class="ow">in</span> <span class="n">plot_types</span><span class="p">:</span>
+            <span class="k">for</span> <span class="n">row</span> <span class="ow">in</span> <span class="n">prog</span><span class="p">:</span>
+                <span class="k">if</span> <span class="n">row</span><span class="p">[</span><span class="s2">"type"</span><span class="p">]</span> <span class="ow">in</span> <span class="n">ptype</span><span class="p">[</span><span class="s2">"type"</span><span class="p">]:</span>
+                    <span class="c1"># SN II: do not plot upper limits (show point only)</span>
+                    <span class="n">is_ii_upper_limit</span> <span class="o">=</span> <span class="s2">"II"</span> <span class="ow">in</span> <span class="n">ptype</span><span class="p">[</span><span class="s2">"type"</span><span class="p">]</span> <span class="ow">and</span> <span class="n">row</span><span class="p">[</span><span class="s2">"e_log_L"</span><span class="p">]</span> <span class="o">==</span> <span class="mf">0.0</span>
+                    <span class="k">if</span> <span class="n">is_ii_upper_limit</span><span class="p">:</span>
+                        <span class="n">uplims</span> <span class="o">=</span> <span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+                        <span class="n">lum_err</span> <span class="o">=</span> <span class="mf">0.0</span>
+                    <span class="k">elif</span> <span class="n">row</span><span class="p">[</span><span class="s2">"e_log_L"</span><span class="p">]</span> <span class="o">==</span> <span class="mf">0.0</span><span class="p">:</span>
+                        <span class="n">uplims</span> <span class="o">=</span> <span class="p">[</span><span class="mi">1</span><span class="p">]</span>
+                        <span class="n">lum_err</span> <span class="o">=</span> <span class="mf">0.1</span>
+                    <span class="k">else</span><span class="p">:</span>
+                        <span class="n">uplims</span> <span class="o">=</span> <span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+                        <span class="n">lum_err</span> <span class="o">=</span> <span class="n">row</span><span class="p">[</span><span class="s2">"e_log_L"</span><span class="p">]</span>
+                    <span class="n">ax</span><span class="o">.</span><span class="n">errorbar</span><span class="p">(</span>
+                        <span class="p">[</span><span class="n">row</span><span class="p">[</span><span class="s2">"log_T"</span><span class="p">]],</span>
+                        <span class="p">[</span><span class="n">row</span><span class="p">[</span><span class="s2">"log_L"</span><span class="p">]],</span>
+                        <span class="n">xerr</span><span class="o">=</span><span class="p">[</span><span class="n">row</span><span class="p">[</span><span class="s2">"e_log_T"</span><span class="p">]],</span>
+                        <span class="n">yerr</span><span class="o">=</span><span class="p">[</span><span class="n">lum_err</span><span class="p">],</span>
+                        <span class="n">uplims</span><span class="o">=</span><span class="n">uplims</span><span class="p">,</span>
+                        <span class="n">color</span><span class="o">=</span><span class="n">ptype</span><span class="p">[</span><span class="s2">"color"</span><span class="p">],</span>
+                        <span class="n">linewidth</span><span class="o">=</span><span class="mf">0.8</span><span class="p">,</span>
+                        <span class="n">marker</span><span class="o">=</span><span class="n">ptype</span><span class="p">[</span><span class="s2">"marker"</span><span class="p">],</span>
+                        <span class="n">ms</span><span class="o">=</span><span class="n">ms_prog</span><span class="p">,</span>
+                        <span class="n">capsize</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>
+                        <span class="n">markeredgecolor</span><span class="o">=</span><span class="n">black</span><span class="p">,</span>
+                        <span class="n">markeredgewidth</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span>
+                        <span class="n">zorder</span><span class="o">=</span><span class="mi">5</span><span class="p">,</span>
+                    <span class="p">)</span>
+
+        <span class="c1"># Fixed log(T_eff/K) window; log(L) upper cap; lower L from tracks + data.</span>
+        <span class="n">y_bottom</span> <span class="o">=</span> <span class="mf">2.5</span>
+        <span class="k">if</span> <span class="n">tracks</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">y_bottom</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">y_bottom</span><span class="p">,</span> <span class="nb">float</span><span class="p">(</span><span class="mf">0.92</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">min</span><span class="p">(</span><span class="n">tracks</span><span class="p">[</span><span class="s2">"log_L"</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">)))</span>
+        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">prog</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="n">log_l</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">prog</span><span class="p">[</span><span class="s2">"log_L"</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
+            <span class="n">e_l</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">prog</span><span class="p">[</span><span class="s2">"e_log_L"</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
+            <span class="n">e_l_safe</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">e_l</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">,</span> <span class="n">e_l</span><span class="p">,</span> <span class="mf">0.1</span><span class="p">)</span>
+            <span class="n">y_min_prog</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">min</span><span class="p">(</span><span class="n">log_l</span> <span class="o">-</span> <span class="n">e_l_safe</span><span class="p">)</span> <span class="o">-</span> <span class="mf">0.25</span><span class="p">)</span>
+            <span class="n">y_bottom</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">y_bottom</span><span class="p">,</span> <span class="n">y_min_prog</span><span class="p">)</span>
+        <span class="n">ax</span><span class="o">.</span><span class="n">set_xlim</span><span class="p">([</span><span class="n">HR_AXIS_LOG_T_MAX</span><span class="p">,</span> <span class="n">HR_AXIS_LOG_T_MIN</span><span class="p">])</span>
+        <span class="n">ax</span><span class="o">.</span><span class="n">set_ylim</span><span class="p">([</span><span class="n">y_bottom</span><span class="p">,</span> <span class="n">HR_AXIS_LOG_L_MAX</span><span class="p">])</span>
+
+        <span class="k">for</span> <span class="n">mass</span><span class="p">,</span> <span class="n">lt</span><span class="p">,</span> <span class="n">ll</span> <span class="ow">in</span> <span class="n">mass_label_xy</span><span class="p">:</span>
+            <span class="n">ax</span><span class="o">.</span><span class="n">annotate</span><span class="p">(</span>
+                <span class="nb">str</span><span class="p">(</span><span class="n">mass</span><span class="p">)</span> <span class="o">+</span> <span class="sa">r</span><span class="s2">"$~M_{\odot}$"</span><span class="p">,</span>
+                <span class="n">xy</span><span class="o">=</span><span class="p">(</span><span class="n">lt</span><span class="p">,</span> <span class="n">ll</span><span class="p">),</span>
+                <span class="n">xytext</span><span class="o">=</span><span class="p">(</span><span class="mi">4</span><span class="p">,</span> <span class="o">-</span><span class="mi">2</span><span class="p">),</span>
+                <span class="n">textcoords</span><span class="o">=</span><span class="s2">"offset points"</span><span class="p">,</span>
+                <span class="n">color</span><span class="o">=</span><span class="n">black</span><span class="p">,</span>
+                <span class="n">zorder</span><span class="o">=</span><span class="mi">5</span><span class="p">,</span>
+                <span class="n">fontsize</span><span class="o">=</span><span class="n">mass_label_font</span><span class="p">,</span>
+                <span class="n">horizontalalignment</span><span class="o">=</span><span class="s2">"right"</span><span class="p">,</span>
+                <span class="n">verticalalignment</span><span class="o">=</span><span class="s2">"top"</span><span class="p">,</span>
+            <span class="p">)</span>
+
+        <span class="n">leg</span> <span class="o">=</span> <span class="n">ax</span><span class="o">.</span><span class="n">legend</span><span class="p">(</span>
+            <span class="n">loc</span><span class="o">=</span><span class="s2">"lower left"</span><span class="p">,</span>
+            <span class="n">fontsize</span><span class="o">=</span><span class="p">(</span><span class="mi">9</span> <span class="o">*</span> <span class="n">font_scale</span><span class="p">)</span> <span class="o">/</span> <span class="mf">1.3</span><span class="p">,</span>
+            <span class="n">frameon</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+            <span class="n">fancybox</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+            <span class="n">edgecolor</span><span class="o">=</span><span class="n">black</span><span class="p">,</span>
+            <span class="n">facecolor</span><span class="o">=</span><span class="s2">"white"</span><span class="p">,</span>
+            <span class="n">framealpha</span><span class="o">=</span><span class="mf">1.0</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="c1"># Keep legend frame at default weight; axes use 2× linewidth from rc_context.</span>
+        <span class="n">leg</span><span class="o">.</span><span class="n">get_frame</span><span class="p">()</span><span class="o">.</span><span class="n">set_linewidth</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">plt</span><span class="o">.</span><span class="n">rcParamsDefault</span><span class="p">[</span><span class="s2">"axes.linewidth"</span><span class="p">]))</span>
+
+        <span class="n">plt</span><span class="o">.</span><span class="n">tight_layout</span><span class="p">()</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">save_dpi</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span>
+                <span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="o">.</span><span class="n">get</span><span class="p">(</span>
+                    <span class="s2">"PROGENITORS_HR_SAVE_DPI"</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">HR_SAVE_DPI_DEFAULT</span><span class="p">)</span>
+                <span class="p">)</span>
+            <span class="p">)</span>
+        <span class="k">except</span> <span class="ne">ValueError</span><span class="p">:</span>
+            <span class="n">save_dpi</span> <span class="o">=</span> <span class="n">HR_SAVE_DPI_DEFAULT</span>
+        <span class="n">save_kw</span> <span class="o">=</span> <span class="p">{</span>
+            <span class="s2">"bbox_inches"</span><span class="p">:</span> <span class="s2">"tight"</span><span class="p">,</span>
+            <span class="s2">"pad_inches"</span><span class="p">:</span> <span class="mf">0.02</span><span class="p">,</span>
+            <span class="s2">"transparent"</span><span class="p">:</span> <span class="kc">False</span><span class="p">,</span>
+            <span class="s2">"dpi"</span><span class="p">:</span> <span class="n">save_dpi</span><span class="p">,</span>
+        <span class="p">}</span>
+        <span class="k">if</span> <span class="n">save_format</span> <span class="o">==</span> <span class="s2">"eps"</span><span class="p">:</span>
+            <span class="n">save_kw</span><span class="p">[</span><span class="s2">"format"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"eps"</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">save_kw</span><span class="p">[</span><span class="s2">"format"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"png"</span>
+            <span class="k">if</span> <span class="n">save_dpi</span> <span class="o">&lt;</span> <span class="mi">150</span><span class="p">:</span>
+                <span class="n">save_kw</span><span class="p">[</span><span class="s2">"dpi"</span><span class="p">]</span> <span class="o">=</span> <span class="mi">150</span>
+        <span class="n">plt</span><span class="o">.</span><span class="n">savefig</span><span class="p">(</span><span class="n">outpath</span><span class="p">,</span> <span class="o">**</span><span class="n">save_kw</span><span class="p">)</span>
+        <span class="n">plt</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
+    <span class="k">return</span> <span class="n">outpath</span></div>
+
+</pre></div>
+
+          </div>
+          
+        </div>
+      </div>
+      <div class="sphinxsidebar" role="navigation" aria-label="Main">
+        <div class="sphinxsidebarwrapper">
+<h3><a href="../../../../index.html">Table of Contents</a></h3>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../../sed.html">SED module (progenitors.sed)</a></li>
+</ul>
+<div class="relations">
+<h3>Related Topics</h3>
+<ul>
+  <li><a href="../../../../index.html">Documentation overview</a><ul>
+  <li><a href="../../../index.html">Module code</a><ul>
+  </ul></li>
+  </ul></li>
+</ul>
+</div>
+<search id="searchbox" style="display: none" role="search">
+  <h3 id="searchlabel">Quick search</h3>
+    <div class="searchformwrapper">
+    <form class="search" action="../../../../search.html" method="get">
+      <input type="text" name="q" aria-labelledby="searchlabel" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"/>
+      <input type="submit" value="Go" />
+    </form>
+    </div>
+</search>
+<script>document.getElementById('searchbox').style.display = "block"</script>
+        </div>
+      </div>
+      <div class="clearer"></div>
+    </div>
+    <div class="footer">
+      &#169;Progenitors package authors.
+      
+      |
+      Powered by <a href="https://www.sphinx-doc.org/">Sphinx 9.2.0</a>
+      &amp; <a href="https://alabaster.readthedocs.io">Alabaster 1.0.0</a>
+      
+    </div>
+
+    
+
+    
+  </body>
+</html>
