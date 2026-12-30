@@ -2,6 +2,11 @@
 .coverage
 dist/
 
+# Python bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+
 # Google credentials; never commit
 credentials.json
 token.pickle
