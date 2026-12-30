@@ -54,11 +54,12 @@ def parse_arguments(usage=''):
         '--alert',
         default=False,
         action='store_true',
-        help='With --update-classification: email when a transient newly passes the '
-             'progenitor cut (real type, pre-explosion HST/JWST/Roman/Euclid imaging, '
-             'z<=0.02, nearby distance) and is not yet in the local alert ledger. '
-             'The message lists pre-explosion HST, JWST, Roman, and Euclid exposures. '
-             'The first run only records the current sample.',
+        help='With --update-classification: email when a transient newly enters the '
+             'alert ledger by passing the progenitor cut (real type, pre-explosion '
+             'HST/JWST/Roman/Euclid imaging, z<=0.02, nearby distance). This includes '
+             'objects that were already on the sheet while unclassified. The message '
+             'lists pre-explosion HST, JWST, Roman, and Euclid exposures. The first '
+             'run only records the current sample.',
     )
     parser.add_argument('--always-update', default=False, action='store_true',
                         help='Send an email alert if there are new YSE objs.')

@@ -148,30 +148,88 @@ def test_parse_tns_public_objects_zip_bytes_no_csv_member():
         parse_tns_public_objects_zip_bytes(buf.getvalue())
 
 
-def test_fetch_tns_public_objects_zip_bytes_requires_api_key():
-    import progenitors.util as u
-    from progenitors.util import fetch_tns_public_objects_zip_bytes
+def test_tns_catalog_window_parses_full_and_hourly_stamps():
+    from datetime import datetime
 
-    saved = copy.deepcopy(u.params["tns"])
-    try:
-        u.params["tns"] = {"api_key": "", "bot_id": "1", "bot_name": "bot"}
-        with pytest.raises(ValueError, match="TNS_API_KEY"):
-            fetch_tns_public_objects_zip_bytes()
-    finally:
-        u.params["tns"] = saved
+    from progenitors.util import tns_catalog_window
+
+    start, end = tns_catalog_window("2026-12-17 00:00:00")
+    assert start == datetime(2026, 12, 17, 0, 0, 0)
+    assert end == start
+    start, end = tns_catalog_window("2026-12-16 23:00:00 - 00:00:00")
+    assert start == datetime(2026, 12, 16, 23, 0, 0)
+    assert end == datetime(2026, 12, 17, 0, 0, 0)
 
 
-def test_fetch_tns_public_objects_zip_bytes_requires_bot_marker_fields():
-    import progenitors.util as u
-    from progenitors.util import fetch_tns_public_objects_zip_bytes
+def test_merge_tns_public_tables_later_row_replaces_duplicate():
+    from astropy.table import Table
 
-    saved = copy.deepcopy(u.params["tns"])
-    try:
-        u.params["tns"] = {"api_key": "k", "bot_id": "", "bot_name": "bot"}
-        with pytest.raises(ValueError, match="TNS_BOT_ID"):
-            fetch_tns_public_objects_zip_bytes()
-    finally:
-        u.params["tns"] = saved
+    from progenitors.util import merge_tns_public_tables
+
+    full = Table({
+        "name": ["2026aaa", "2026bbb"],
+        "type": ["SN Ia", "SN II"],
+        "redshift": [0.01, 0.02],
+    })
+    hourly = Table({
+        "name": ["2026bbb", "2026ccc"],
+        "type": ["SN IIn", "SN Ib"],
+        "redshift": [0.015, 0.008],
+    })
+    merged = merge_tns_public_tables([full, hourly])
+    assert list(merged["name"]) == ["2026aaa", "2026bbb", "2026ccc"]
+    assert list(merged["type"]) == ["SN Ia", "SN IIn", "SN Ib"]
+    assert float(merged["redshift"][1]) == 0.015
+
+
+def test_fetch_tns_public_objects_table_merges_full_and_hourly(monkeypatch, tmp_path):
+    import io
+    import zipfile
+
+    from progenitors.util import fetch_tns_public_objects_table
+
+    def _zip(stamp, rows):
+        header = "name,type,redshift\n"
+        body = stamp + "\n" + header + "".join(rows)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("objects.csv", body.encode("utf-8"))
+        return buf.getvalue()
+
+    payloads = {
+        "tns_public_objects.csv.zip": _zip(
+            "2026-12-17 00:00:00",
+            ["2026aaa,SN Ia,0.01\n", "2026bbb,SN II,0.02\n"],
+        ),
+        "tns_public_objects_00.csv.zip": _zip(
+            "2026-12-16 23:00:00 - 00:00:00",
+            ["2026bbb,SN IIn,0.019\n"],
+        ),
+        "tns_public_objects_01.csv.zip": _zip(
+            "2026-12-17 00:00:00 - 01:00:00",
+            ["2026bbb,SN IIn,0.015\n", "2026ccc,SN Ib,0.008\n"],
+        ),
+    }
+    for hour in range(2, 24):
+        payloads[f"tns_public_objects_{hour:02d}.csv.zip"] = _zip(
+            f"2026-12-16 {hour-1:02d}:00:00 - {hour:02d}:00:00",
+            [],
+        )
+
+    def _fetch(filename, **kwargs):
+        return payloads[filename]
+
+    monkeypatch.setattr(
+        "progenitors.util.fetch_tns_public_objects_zip_bytes", _fetch
+    )
+    table = fetch_tns_public_objects_table(cache_dir=str(tmp_path), timeout=5)
+    by_name = {str(row["name"]): row for row in table}
+    assert set(by_name) == {"2026aaa", "2026bbb", "2026ccc"}
+    # Yesterday's hourly window is already inside the midnight full snapshot.
+    assert str(by_name["2026bbb"]["type"]) == "SN IIn"
+    assert float(by_name["2026bbb"]["redshift"]) == 0.015
+    stamp = (tmp_path / "tns_public_objects_stamp.json").read_text()
+    assert "2026-12-17 01:00:00" in stamp
 
 
 def test_normalize_spectral_classification():
@@ -306,6 +364,33 @@ def test_alert_ledger_bootstrap_does_not_mail(tmp_path, monkeypatch):
 
     pipeline._send_new_volume_alerts({"Type Ia": table})
     assert sent == []
+
+
+def test_alert_ledger_emails_previously_known_object_when_it_first_qualifies(
+    tmp_path, monkeypatch
+):
+    from astropy.table import Table
+
+    from progenitors import pipeline
+    from progenitors.util import load_alert_ledger, save_alert_ledger
+
+    # The name was already analyzed, but it was masked and never entered the ledger.
+    save_alert_ledger(str(tmp_path), ["SN1998Y"])
+    table = Table(
+        rows=[("SN1998Y", "SN Ia"), ("SN2026old", "SN II")],
+        names=("Name", "Classification"),
+    )
+    table.meta["mask"] = [False, False]
+    monkeypatch.setitem(pipeline.util.params, "metadata", str(tmp_path))
+    sent = []
+    monkeypatch.setattr(pipeline.util, "post_alert", lambda row: sent.append(str(row["Name"])) or True)
+
+    pipeline._send_new_volume_alerts({"Type II-P/II-L": table})
+    assert sent == ["SN2026old"]
+    assert load_alert_ledger(str(tmp_path)) == {"SN1998Y", "SN2026old"}
+
+    pipeline._send_new_volume_alerts({"Type II-P/II-L": table})
+    assert sent == ["SN2026old"]
 
 
 def test_alert_ledger_sends_only_new_names(tmp_path, monkeypatch):
@@ -567,6 +652,7 @@ def test_local_group_footprint_gating_and_stale_lmc(monkeypatch):
         def __len__(self):
             return 0
 
+    monkeypatch.setattr(util.glade, "load_catalog", lambda directory: None)
     monkeypatch.setattr(util.Vizier, "query_region", lambda *a, **k: _Empty())
     out = util.check_glade(table_far[0], table=table_far)
     assert out.get("error") == "no candidates"
@@ -747,12 +833,17 @@ def test_roman_products_keep_science_and_collapse_detectors(monkeypatch):
             ("WFI_IM_DARK", "detector", "DARK", 177.0, 10.0, 20.0, "2026-01-01T02:00:00"),
             ("WFI_IMAGE", "skycell", "F158", 41.1, 10.0, 20.0, "2026-01-01T03:00:00"),
             ("WFI_FLAT", "detector", "F158", 10.0, 10.0, 20.0, "2026-01-01T04:00:00"),
+            ("WFI_IMAGE", "detector", "F213", 60.0, 10.0, 20.0, "2026-01-01T05:00:00"),
         ],
         names=(
             "exposure_type", "dataset_category", "optical_element",
             "exposure_time", "ra", "dec", "exposure_start_time",
         ),
     )
+    covers = "POLYGON ICRS 149.9 1.9 150.1 1.9 150.1 2.1 149.9 2.1"
+    misses = "POLYGON ICRS 150.2 1.9 150.4 1.9 150.4 2.1 150.2 2.1"
+    # The last F158 detector and the F213 exposure do not reach the supernova.
+    frames["s_region"] = [covers, misses, covers, covers, covers, covers, misses]
     monkeypatch.setattr("progenitors.util._query_roman_frames", lambda *args: frames)
     row = {
         "Name": "SN2026a",
@@ -803,15 +894,7 @@ def test_euclid_visit_sums_same_filter_exposures():
 
 @pytest.mark.remote
 def test_fetch_tns_public_objects_table_live():
-    """Download real TNS archive when credentials are set (not dummy test values)."""
-    key = (os.environ.get("TNS_API_KEY") or "").strip()
-    bot = (os.environ.get("TNS_BOT_NAME") or "").strip()
-    bid = (os.environ.get("TNS_BOT_ID") or "").strip()
-    if not key or not bot or not bid:
-        pytest.skip("TNS_API_KEY, TNS_BOT_NAME, TNS_BOT_ID not all set")
-    if key == "test-dummy" or bot == "test-dummy":
-        pytest.skip("TNS env vars are placeholder test-dummy values")
-
+    """Download the live TNS full catalog plus currently staged deltas."""
     from progenitors.util import fetch_tns_public_objects_table
 
     t = fetch_tns_public_objects_table(timeout=600)
@@ -819,3 +902,236 @@ def test_fetch_tns_public_objects_table_live():
     assert "name" in cols
     assert "objid" in cols
     assert len(t) > 1000
+
+
+def test_get_productlist_ignores_detection_products(monkeypatch):
+    """A HAP total product must not relabel the real single-band frames."""
+    from astropy.coordinates import SkyCoord
+    from astropy.table import Table
+    import astropy.units as u
+
+    from progenitors import util
+
+    obs = Table({
+        "obs_id": ["visit_total", "visit_f814w", "visit_f475w"],
+        "obsid": ["10", "11", "12"],
+        "obs_collection": ["HST"] * 3,
+        "dataproduct_type": ["image"] * 3,
+        "instrument_name": ["WFC3/UVIS"] * 3,
+        "filters": ["detection", "F814W", "F475W"],
+        "t_exptime": [2183.0, 1085.0, 1098.0],
+        "t_min": [56711.3107, 56711.3107, 56711.3282],
+        "s_ra": [47.2] * 3,
+        "s_dec": [-2.9] * 3,
+        "intentType": ["science"] * 3,
+        "s_region": ["POLYGON 47.1 -3.0 47.3 -3.0 47.3 -2.8 47.1 -2.8"] * 3,
+    })
+    frames = {
+        "visit_total": ["a_flc.fits", "b_flc.fits"],
+        "visit_f814w": ["a_flc.fits"],
+        "visit_f475w": ["b_flc.fits"],
+    }
+
+    class FakeObservations:
+        @staticmethod
+        def query_region(coord, radius=None):
+            return obs.copy()
+
+        @staticmethod
+        def get_product_list(observations):
+            pairs = [(str(row["obsid"]), name) for row in observations
+                     for name in frames[str(row["obs_id"])]]
+            return Table({
+                "obsID": [str(i) for i in range(len(pairs))],
+                "parent_obsid": [parent for parent, _ in pairs],
+                "type": ["S"] * len(pairs),
+                "productFilename": [name for _, name in pairs],
+            })
+
+    monkeypatch.setattr(util, "Observations", FakeObservations)
+    out = util.get_productlist(SkyCoord(47.2, -2.9, unit="deg"), 2 * u.arcmin)
+    got = {str(r["productFilename"]): (str(r["filter"]), float(r["exptime"])) for r in out}
+    assert got == {"a_flc.fits": ("F814W", 1085.0), "b_flc.fits": ("F475W", 1098.0)}
+
+
+@pytest.mark.parametrize("region, expected", [
+    ("POLYGON ICRS 193.6 -12.6 193.7 -12.6 193.7 -12.5 193.6 -12.5", True),
+    # MAST writes some right ascensions below zero.
+    ("POLYGON -166.4 -12.6 -166.3 -12.6 -166.3 -12.5 -166.4 -12.5 -166.4 -12.6", True),
+    ("POLYGON 193.7 -12.6 193.8 -12.6 193.8 -12.5 193.7 -12.5", False),
+    # Any detector chip is enough.
+    ("POLYGON 193.7 -12.6 193.8 -12.6 193.8 -12.5 193.7 -12.5 "
+     "POLYGON J2000 193.6 -12.6 193.7 -12.6 193.7 -12.5 193.6 -12.5", True),
+    ("CIRCLE ICRS 193.65 -12.55 0.01", True),
+    ("CIRCLE 193.75 -12.55 0.01", False),
+    ("N/A", False),
+    ("", False),
+])
+def test_footprint_contains(region, expected):
+    from astropy.coordinates import SkyCoord
+
+    from progenitors.util import footprint_contains
+
+    assert footprint_contains(region, SkyCoord(193.65, -12.55, unit="deg")) is expected
+
+
+def test_footprint_contains_ignores_impossible_declination():
+    from astropy.coordinates import SkyCoord
+
+    from progenitors.util import footprint_contains
+
+    target = SkyCoord(187.7, 12.4, unit="deg")
+    assert not footprint_contains("CIRCLE ICRS 12.4 187.70605619 0.1", target)
+
+
+def test_footprint_contains_across_zero_hours():
+    from astropy.coordinates import SkyCoord
+
+    from progenitors.util import footprint_contains
+
+    region = "POLYGON 359.9 -0.1 0.1 -0.1 0.1 0.1 359.9 0.1"
+    assert footprint_contains(region, SkyCoord(359.95, 0.0, unit="deg"))
+    assert footprint_contains(region, SkyCoord(0.05, 0.0, unit="deg"))
+    assert not footprint_contains(region, SkyCoord(0.2, 0.0, unit="deg"))
+
+
+def test_get_productlist_requires_coverage_and_science_intent(monkeypatch):
+    from astropy.coordinates import SkyCoord
+    from astropy.table import Table
+    import astropy.units as u
+
+    from progenitors import util
+
+    covers = "POLYGON 47.1 -3.0 47.3 -3.0 47.3 -2.8 47.1 -2.8"
+    misses = "POLYGON 47.21 -3.0 47.3 -3.0 47.3 -2.8 47.21 -2.8"
+    obs = Table({
+        "obs_id": ["good", "near", "flat"],
+        "obsid": ["1", "2", "3"],
+        "obs_collection": ["HST"] * 3,
+        "dataproduct_type": ["image"] * 3,
+        "instrument_name": ["WFC3/IR"] * 3,
+        "filters": ["F110W", "F160W", "F153M"],
+        "t_exptime": [500.0, 500.0, 103.0],
+        "t_min": [56711.1, 56711.2, 56711.3],
+        "s_ra": [47.2] * 3,
+        "s_dec": [-2.9] * 3,
+        "intentType": ["science", "science", "calibration"],
+        "s_region": [covers, misses, covers],
+    })
+
+    class FakeObservations:
+        @staticmethod
+        def query_region(coord, radius=None):
+            return obs.copy()
+
+        @staticmethod
+        def get_product_list(observations):
+            return Table({
+                "obsID": [str(row["obsid"]) for row in observations],
+                "parent_obsid": [str(row["obsid"]) for row in observations],
+                "type": ["S"] * len(observations),
+                "productFilename": [f"{row['obs_id']}_flt.fits" for row in observations],
+            })
+
+    monkeypatch.setattr(util, "Observations", FakeObservations)
+    out = util.get_productlist(SkyCoord(47.2, -2.9, unit="deg"), 2 * u.arcmin)
+    assert [str(f) for f in out["filter"]] == ["F110W"]
+
+
+def test_mast_failure_is_retried_not_cached_as_no_imaging(monkeypatch):
+    import requests
+
+    from progenitors import util
+
+    class DownObservations:
+        @staticmethod
+        def query_region(coord, radius=None):
+            raise requests.exceptions.ConnectionError("down")
+
+    monkeypatch.setattr(util, "Observations", DownObservations)
+    row = {"Name": "SN2026a", "RA": "10:00:00", "Dec": "+02:00:00"}
+    for fetch in (util.get_hst_data, util.get_jwst_data):
+        assert fetch(row)["error"] in util._RETRYABLE_META_ERRORS
+
+
+_GLADE_ROWS = """\
+1 NGC1 NGC1 null null G 0.02 10.0 20.0 null 0.0047 12.0 0.3 -19.5 9 0 8 0 8 0 3 0
+2 null PGC2 null null G 359.98 10.0 21.0 null 0.0048 13.0 0.3 null 9 0 8 0 8 0 3 0
+3 null PGC3 null null G 0.01 10.0 22.0 null 0.0049 null null null 9 0 8 0 8 0 3 0
+4 null PGC4 null null G 0.01 40.0 22.0 null 0.0049 14.0 0.3 null 9 0 8 0 8 0 3 0
+"""
+
+
+def test_local_glade_search_and_host(monkeypatch, tmp_path):
+    from astropy.coordinates import SkyCoord
+    from astropy.table import Table
+
+    from progenitors import glade, util
+
+    directory = tmp_path / "glade"
+    directory.mkdir()
+    (directory / glade.RAW_NAME).write_text(_GLADE_ROWS)
+    catalog = glade.load_catalog(str(directory))
+    # The cone spans 0h. PGC3 has no B magnitude and PGC4 is elsewhere.
+    near = glade.query_region(catalog, SkyCoord(0.0, 10.0, unit="deg"), 1.0)
+    assert sorted(near["HyperLEDA"]) == ["NGC1", "PGC2"]
+
+    def no_vizier(*args, **kwargs):
+        raise AssertionError("VizieR must not be used when a local copy exists")
+
+    monkeypatch.setattr(util.Vizier, "query_region", no_vizier)
+    monkeypatch.setitem(util.params, "metadata", str(tmp_path))
+    table = Table({"Name": ["SN2026a"], "RA": ["23:59:55.2"], "Dec": ["+10:00:10"],
+                   "Redshift": ["0.0048"]})
+    host = util.check_glade(table[0], table=table)
+    assert host["error"] is None
+    assert host["name"] == "PGC2"
+
+
+def test_vizier_404_is_retried(monkeypatch):
+    import requests
+
+    from progenitors import util
+
+    def missing(*args, **kwargs):
+        raise requests.HTTPError("404 Client Error")
+
+    monkeypatch.setattr(util.glade, "load_catalog", lambda directory: None)
+    monkeypatch.setattr(util.Vizier, "query_region", missing)
+    row = {"Name": "SN2026a", "RA": "10:00:00", "Dec": "+02:00:00", "Redshift": ""}
+    assert util.check_glade(row)["error"] in util._RETRYABLE_META_ERRORS
+
+
+def test_get_productlist_keeps_separate_jwst_visits(monkeypatch):
+    """Two visits whose mosaics share a name ending are two exposures."""
+    import astropy.units as u
+    from astropy.coordinates import SkyCoord
+    from astropy.table import Table
+
+    from progenitors import util
+
+    box = "POLYGON 10.1 9.9 10.1 10.1 9.9 10.1 9.9 9.9"
+    visits = Table({
+        "obsid": ["1", "2"], "obs_collection": ["JWST"] * 2,
+        "dataproduct_type": ["image"] * 2, "instrument_name": ["NIRCAM/IMAGE"] * 2,
+        "t_exptime": [200.0, 200.0], "filters": ["F210M"] * 2,
+        "intentType": ["science"] * 2, "s_region": [box] * 2,
+        "s_ra": [10.0] * 2, "s_dec": [10.0] * 2, "t_min": [61381.0, 61388.0]})
+    names = [f"jw12537-o0{n}_t029_nircam_clear-f210m_i2d.fits" for n in (23, 19)]
+    products = Table({
+        "obsID": ["1", "2"], "parent_obsid": ["1", "2"], "type": ["D"] * 2,
+        "productType": ["SCIENCE"] * 2, "calib_level": [3] * 2, "productFilename": names})
+
+    class FakeObservations:
+        @staticmethod
+        def query_region(coord, radius=None):
+            return visits.copy()
+
+        @staticmethod
+        def get_product_list(observations):
+            return products.copy()
+
+    monkeypatch.setattr(util, "Observations", FakeObservations)
+    out = util.get_productlist(SkyCoord(10.0, 10.0, unit="deg"), 2 * u.arcmin,
+                               obstype="JWST", insts=["MIRI", "NIRCAM"])
+    assert sorted(out["productFilename"]) == sorted(names)

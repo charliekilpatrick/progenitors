@@ -65,6 +65,8 @@ LOCAL_GROUP_HOSTS = [
 GLADE_MAX_SEP_KPC = 50.0
 GLADE_ASSOC_RADIUS_KPC = 50.0
 GLADE_MAX_SEP_DEG = 1.0
+# Full catalog, cached under <metadata>/glade. VizieR is used only without it.
+GLADE_CATALOG_URL = "https://glade.elte.hu/GLADE_2.4.txt"
 
 # Reject a host when |z_sn - z_gal| exceeds max(MIN_DZ, FRAC*|z_sn|).
 HOST_REDSHIFT_VETO_MIN_DZ = 0.005

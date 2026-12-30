@@ -998,32 +998,64 @@ def slim_object_tables_in_meta(meta):
     return n_changed
 
 
-def _discovery_mjd_map(meta):
-    snd = meta.get("all_sndata")
-    out = {}
-    if snd is None or "Name" not in getattr(snd, "colnames", ()):
-        return out
-    has_disc = "Discovery Date" in snd.colnames
-    if not has_disc:
-        return out
+def _discovery_mjd_map(meta, table=None):
+    """Map object name -> discovery MJD from the live table and/or ``all_sndata``.
+
+    Mid-loop checkpoint saves run after new TNS ingest rows are appended to the
+    live table, but before ``meta['all_sndata']`` is refreshed. Prefer ``table``
+    so newly ingested objects get real pre/post-explosion scalars on detach.
+    """
     from astropy.time import Time
-    for row in snd:
-        name = str(row["Name"]).strip()
-        try:
-            out[name] = float(Time(row["Discovery Date"]).mjd)
-        except (ValueError, TypeError):
-            continue
+
+    out = {}
+
+    def _ingest(snd):
+        if snd is None or "Name" not in getattr(snd, "colnames", ()):
+            return
+        if "Discovery Date" not in snd.colnames:
+            return
+        for row in snd:
+            name = str(row["Name"]).strip()
+            if not name or name in out:
+                continue
+            try:
+                out[name] = float(Time(row["Discovery Date"]).mjd)
+            except (ValueError, TypeError):
+                continue
+
+    _ingest(table)
+    _ingest(meta.get("all_sndata") if isinstance(meta, dict) else None)
     return out
 
 
-def _mission_pre_post_seconds(data, discovery_mjd):
+def _one_row_per_exposure(data, start):
+    """Mask keeping one row per instrument, filter, and start time.
+
+    HST lists every raw frame of a product, and each row carries the exposure
+    time of the whole product, so summing rows counts it once per frame.
+    """
+    keep = np.zeros(len(data), dtype=bool)
+    seen = set()
+    for i, mjd in enumerate(start):
+        if not np.isfinite(mjd):
+            continue
+        # 1e-4 d is about 9 s; archive copies of one product differ by ~1e-8 d.
+        key = (str(data["instrument_name"][i]), str(data["filter"][i]), round(mjd, 4))
+        if key not in seen:
+            seen.add(key)
+            keep[i] = True
+    return keep
+
+
+def mission_pre_post_seconds(data, discovery_mjd):
     if data is None or discovery_mjd is None:
-        return 0.0, 0.0
+        return None
     if "start_time" not in getattr(data, "colnames", ()):
         return 0.0, 0.0
     start = np.asarray(data["start_time"], dtype=float)
     exptime = np.asarray(data["exptime"], dtype=float)
     ok = np.isfinite(start) & np.isfinite(exptime) & (exptime > 0)
+    ok &= _one_row_per_exposure(data, start)
     if not np.any(ok):
         return 0.0, 0.0
     pre = float(np.sum(exptime[ok & (start < discovery_mjd)]))
@@ -1031,13 +1063,23 @@ def _mission_pre_post_seconds(data, discovery_mjd):
     return pre, post
 
 
-def detach_imaging_from_meta(meta, directory):
-    """Move product tables into imaging/ and keep exposure scalars in sheet meta."""
-    disc = _discovery_mjd_map(meta)
+def detach_imaging_from_meta(meta, directory, table=None):
+    """Move product tables into imaging/ and keep exposure scalars in sheet meta.
+
+    ``table`` should be the live sheet table when available so discovery dates
+    for newly ingested rows are visible even if ``meta['all_sndata']`` is stale.
+    """
+    disc = _discovery_mjd_map(meta, table=table)
     n_detach = 0
     for name, block in list(meta.items()):
         if name in _SHEET_META_KEEP or not isinstance(block, dict):
             continue
+        # A discovery date has since appeared: bring the frames back to total them.
+        if disc.get(str(name).strip()) is not None and any(
+            isinstance(block.get(mission), dict) and block[mission].get("in_sidecar")
+            for mission in _IMAGING_MISSIONS
+        ):
+            load_object_imaging(meta, name, directory)
         imaging = {}
         changed = False
         for mission in _IMAGING_MISSIONS:
@@ -1048,16 +1090,39 @@ def detach_imaging_from_meta(meta, directory):
             if data is None:
                 continue
             imaging[mission] = {"data": data}
-            pre, post = _mission_pre_post_seconds(data, disc.get(str(name).strip()))
+            pre_post = mission_pre_post_seconds(data, disc.get(str(name).strip()))
             slim = {key: val for key, val in mission_block.items() if key != "data"}
-            slim["preexplosion_seconds"] = pre
-            slim["postexplosion_seconds"] = post
+            # Only cache scalars when discovery MJD is known. Writing 0.0 for a
+            # missing discovery permanently masks real pre-explosion product tables.
+            if pre_post is not None:
+                slim["preexplosion_seconds"] = pre_post[0]
+                slim["postexplosion_seconds"] = pre_post[1]
+                slim.pop("in_sidecar", None)
+            else:
+                slim.pop("preexplosion_seconds", None)
+                slim.pop("postexplosion_seconds", None)
+                # An empty entry reads as never fetched and is queried every run.
+                slim["in_sidecar"] = True
             block[mission] = slim
             changed = True
         if not changed:
             continue
         path = imaging_path(directory, name)
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        # Checkpoint saves detach one mission at a time. Keep earlier missions
+        # already written to the sidecar instead of replacing the file.
+        if os.path.isfile(path):
+            try:
+                with open(path, "rb") as handle:
+                    existing = _decompress_metadata_blob(handle.read())
+                if isinstance(existing, dict):
+                    merged = dict(existing)
+                    merged.update(imaging)
+                    imaging = merged
+            except Exception as exc:
+                logger.warning(
+                    "imaging sidecar merge failed for %s (%s): %s", name, path, exc
+                )
         _atomic_metadata_zstd_dump(imaging, path)
         n_detach += 1
     return n_detach
@@ -1115,7 +1180,9 @@ def save_metadata_to_file(all_data, directory, make_backup=False):
 
     def _save_row(row):
         key, fulloutname, backupname, legacy_main, legacy_backup = row
-        n_detach = detach_imaging_from_meta(all_data[key].meta, directory)
+        n_detach = detach_imaging_from_meta(
+            all_data[key].meta, directory, table=all_data[key]
+        )
         if n_detach:
             logger.info(
                 "metadata %s: detached imaging for %d object(s) into %s/",

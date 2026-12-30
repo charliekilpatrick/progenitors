@@ -60,6 +60,7 @@ from .settings.util import (
     TNS_INGEST_MAX_REDSHIFT,
     TNS_INGEST_REQUIRE_SUPERNOVA_TYPE,
 )
+from . import glade
 from .formatting_utils import is_number, parse_coord, round_to_decimal_places
 from .sfd_dust import import_dustmap, get_sfd
 
@@ -225,10 +226,25 @@ def get_tns_data(row, table=None):
     return({'error': 'timeout data'})
 
 
-# Staged bulk CSV archives (TNS Newsfeed): POST + bot/user tns_marker + api_key form field.
+# Staged bulk CSV archives (TNS Newsfeed). Open downloads use the sites/default
+# path and a tns_marker User-Agent; the older system/files path now returns 401.
 TNS_PUBLIC_OBJECTS_BASE_URL = (
-    "https://www.wis-tns.org/system/files/tns_public_objects"
+    "https://www.wis-tns.org/sites/default/files/tns_public_objects"
 )
+_TNS_PUBLIC_CACHE_NAME = "tns_public_objects.pkl.zst"
+_TNS_PUBLIC_STAMP_NAME = "tns_public_objects_stamp.json"
+_TNS_WINDOW_RE = re.compile(
+    r"(?P<start>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})"
+    r"(?:\s*-\s*(?P<end>(?:\d{4}-\d{2}-\d{2} )?\d{2}:\d{2}:\d{2}))?"
+)
+
+
+def _tns_csv_user_agent():
+    bot_id = (params["tns"]["bot_id"] or "").strip()
+    bot_name = (params["tns"]["bot_name"] or "").strip()
+    if bot_id and bot_name:
+        return get_tns_header()["User-Agent"]
+    return 'tns_marker{"tns_id":0,"type": "guest", "name":"progenitors"}'
 
 
 def fetch_tns_public_objects_zip_bytes(
@@ -244,8 +260,9 @@ def fetch_tns_public_objects_zip_bytes(
     ----------
     filename : str
         Archive name under ``.../tns_public_objects/``, e.g.
-        ``tns_public_objects.csv.zip`` (full list) or
-        ``tns_public_objects_YYYYMMDD.csv.zip`` (daily delta).
+        ``tns_public_objects.csv.zip`` (full list),
+        ``tns_public_objects_YYYYMMDD.csv.zip`` (daily delta), or
+        ``tns_public_objects_HH.csv.zip`` (hourly delta).
     base_url : str
         Directory URL (no trailing slash required).
     timeout : float
@@ -255,49 +272,36 @@ def fetch_tns_public_objects_zip_bytes(
     -------
     bytes
         Raw zip payload.
-
-    Notes
-    -----
-    Requires ``TNS_API_KEY``, ``TNS_BOT_ID``, and ``TNS_BOT_NAME`` (same as the
-    Search/Get API). TNS expects ``POST`` with ``User-Agent`` set to the
-    ``tns_marker`` string and ``api_key`` in the POST body.
     """
-    api_key = (params["tns"]["api_key"] or "").strip()
-    if not api_key:
-        raise ValueError("TNS_API_KEY must be set to download staged TNS CSV archives")
-    bot_id = (params["tns"]["bot_id"] or "").strip()
-    bot_name = (params["tns"]["bot_name"] or "").strip()
-    if not bot_id or not bot_name:
-        raise ValueError(
-            "TNS_BOT_ID and TNS_BOT_NAME must be set for TNS bulk CSV downloads"
-        )
-
     url = f"{base_url.rstrip('/')}/{filename.lstrip('/')}"
-    headers = get_tns_header()
-    r = requests.post(
-        url,
-        headers=headers,
-        data={"api_key": api_key},
-        timeout=timeout,
-    )
-    r.raise_for_status()
-    data = r.content
-    if len(data) < 4 or data[:2] != b"PK":
-        preview = data[:300].decode("utf-8", errors="replace")
-        raise ValueError(
-            "TNS response is not a zip file (expected PK header). "
-            f"First bytes: {data[:40]!r} … text preview: {preview!r}"
-        )
-    return data
+    headers = {"User-Agent": _tns_csv_user_agent()}
+    api_key = (params["tns"]["api_key"] or "").strip()
+    last_error = None
+    attempts = [("GET", None)]
+    if api_key:
+        attempts.append(("POST", {"api_key": api_key}))
+    for method, data in attempts:
+        try:
+            if method == "GET":
+                r = requests.get(url, headers=headers, timeout=timeout)
+            else:
+                r = requests.post(url, headers=headers, data=data, timeout=timeout)
+            r.raise_for_status()
+            payload = r.content
+            if len(payload) >= 4 and payload[:2] == b"PK":
+                return payload
+            preview = payload[:300].decode("utf-8", errors="replace")
+            last_error = ValueError(
+                "TNS response is not a zip file (expected PK header). "
+                f"First bytes: {payload[:40]!r} … text preview: {preview!r}"
+            )
+        except Exception as exc:
+            last_error = exc
+    raise last_error
 
 
-def parse_tns_public_objects_zip_bytes(zip_bytes: bytes) -> Table:
-    """
-    Parse a ``tns_public_objects*.csv.zip`` archive into an `~astropy.table.Table`.
-
-    The CSV begins with a date-time header line, then a standard header row
-    (see TNS Newsfeed column list), then data rows.
-    """
+def parse_tns_public_objects_zip(zip_bytes: bytes):
+    """Return ``(table, stamp_line)`` from a TNS public-objects zip."""
     if len(zip_bytes) < 4 or zip_bytes[:2] != b"PK":
         raise ValueError("Expected a zip archive (PK header)")
     bio = io.BytesIO(zip_bytes)
@@ -309,14 +313,128 @@ def parse_tns_public_objects_zip_bytes(zip_bytes: bytes) -> Table:
     text = raw.decode("utf-8-sig", errors="replace")
     lines = text.splitlines()
     if len(lines) < 2:
-        return Table()
+        return Table(), (lines[0] if lines else "")
     body = "\n".join(lines[1:])
     df = pandas.read_csv(io.StringIO(body), low_memory=False)
-    return Table.from_pandas(df)
+    return Table.from_pandas(df), lines[0].strip()
 
 
-_TNS_PUBLIC_CACHE_NAME = "tns_public_objects.pkl.zst"
-_TNS_PUBLIC_CACHE_MAX_AGE_SEC = 8 * 3600
+def parse_tns_public_objects_zip_bytes(zip_bytes: bytes) -> Table:
+    """
+    Parse a ``tns_public_objects*.csv.zip`` archive into an `~astropy.table.Table`.
+
+    The CSV begins with a date-time header line, then a standard header row
+    (see TNS Newsfeed column list), then data rows.
+    """
+    table, _stamp = parse_tns_public_objects_zip(zip_bytes)
+    return table
+
+
+def _parse_tns_stamp_datetime(text, default_date=None):
+    from datetime import datetime
+
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    if default_date is not None and re.fullmatch(r"\d{2}:\d{2}:\d{2}", raw):
+        raw = f"{default_date} {raw}"
+    try:
+        return datetime.strptime(raw, "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+
+
+def tns_catalog_window(stamp_line):
+    """Parse a TNS CSV stamp into ``(start, end)`` datetimes."""
+    from datetime import timedelta
+
+    match = _TNS_WINDOW_RE.search(str(stamp_line or ""))
+    if not match:
+        return None, None
+    start = _parse_tns_stamp_datetime(match.group("start"))
+    end_raw = match.group("end")
+    if not end_raw:
+        return start, start
+    end = _parse_tns_stamp_datetime(
+        end_raw, default_date=start.strftime("%Y-%m-%d") if start else None
+    )
+    if start is not None and end is not None and end < start:
+        end = end + timedelta(days=1)
+    return start, end
+
+
+def merge_tns_public_tables(tables):
+    """Merge TNS catalogs by ``name``. Later tables replace earlier rows."""
+    ordered = []
+    seen_cols = []
+    by_name = {}
+    for table in tables:
+        if table is None or len(table) == 0 or "name" not in getattr(table, "colnames", ()):
+            continue
+        for col in table.colnames:
+            if col not in seen_cols:
+                seen_cols.append(col)
+        for row in table:
+            name = str(row["name"]).strip() if row["name"] is not None else ""
+            if not name:
+                continue
+            if name not in by_name:
+                ordered.append(name)
+            by_name[name] = {col: row[col] if col in table.colnames else None for col in seen_cols}
+    if not ordered:
+        return Table()
+    columns = {col: [by_name[name].get(col) for name in ordered] for col in seen_cols}
+    return Table(columns)
+
+
+def _tns_cache_paths(cache_dir):
+    if not cache_dir:
+        return None, None
+    return (
+        os.path.join(cache_dir, _TNS_PUBLIC_CACHE_NAME),
+        os.path.join(cache_dir, _TNS_PUBLIC_STAMP_NAME),
+    )
+
+
+def _load_tns_public_cache(cache_path):
+    if not cache_path or not os.path.isfile(cache_path):
+        return None
+    from .sheets.sheetproc import _decompress_metadata_blob
+
+    with open(cache_path, "rb") as handle:
+        cached = _decompress_metadata_blob(handle.read())
+    if isinstance(cached, Table) and len(cached) > 0:
+        return cached
+    return None
+
+
+def _load_tns_stamp(stamp_path):
+    if not stamp_path or not os.path.isfile(stamp_path):
+        return {}
+    try:
+        with open(stamp_path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_tns_stamp(stamp_path, payload):
+    if not stamp_path:
+        return
+    os.makedirs(os.path.dirname(stamp_path) or ".", exist_ok=True)
+    tmp = stamp_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+    os.replace(tmp, stamp_path)
+
+
+def _download_tns_table(filename, *, base_url, timeout):
+    zip_bytes = fetch_tns_public_objects_zip_bytes(
+        filename=filename, base_url=base_url, timeout=timeout
+    )
+    return parse_tns_public_objects_zip(zip_bytes)
 
 
 def fetch_tns_public_objects_table(
@@ -326,44 +444,125 @@ def fetch_tns_public_objects_table(
     timeout=900,
     cache_dir=None,
 ) -> Table:
-    """Download a staged public-objects zip and parse it into a table.
+    """Download the full TNS catalog, merge daily/hourly deltas, cache the result.
 
-    When ``cache_dir`` is set (or ``PROGENITORS_METADATA_DIR`` / params metadata
-    is available), reuse a local copy newer than eight hours so a warm cron does
-    not re-download the full TNS archive every run.
+    The full file is a midnight-UTC snapshot. Hourly files cover the last 24
+    hours and overwrite on a 24-hour cycle, so every cron run downloads the
+    currently staged hourlies and applies only windows that start at or after
+    the catalog coverage time. Daily deltas fill a gap when the last successful
+    merge is older than one day.
     """
+    from datetime import datetime, timedelta, timezone
+
     if cache_dir is None:
         cache_dir = params.get("metadata") or os.environ.get("PROGENITORS_METADATA_DIR")
-    cache_path = None
-    if cache_dir:
-        cache_path = os.path.join(cache_dir, _TNS_PUBLIC_CACHE_NAME)
-        try:
-            age = time.time() - os.path.getmtime(cache_path)
-        except OSError:
-            age = None
-        if age is not None and age <= _TNS_PUBLIC_CACHE_MAX_AGE_SEC:
-            try:
-                from .sheets.sheetproc import _decompress_metadata_blob
-                with open(cache_path, "rb") as handle:
-                    cached = _decompress_metadata_blob(handle.read())
-                if isinstance(cached, Table) and len(cached) > 0:
-                    logger.info(
-                        "TNS public catalog cache hit (%d object(s), age %.0fs)",
-                        len(cached), age,
-                    )
-                    return cached
-            except Exception as exc:
-                logger.warning("TNS public catalog cache unreadable (%s); re-downloading", exc)
+    cache_path, stamp_path = _tns_cache_paths(cache_dir)
 
-    z = fetch_tns_public_objects_zip_bytes(
-        filename=filename, base_url=base_url, timeout=timeout
+    pieces = []
+    covered_until = None
+    full_stamp = None
+    used_full = False
+    try:
+        full_table, full_stamp = _download_tns_table(
+            filename, base_url=base_url, timeout=timeout
+        )
+        pieces.append(full_table)
+        _start, covered_until = tns_catalog_window(full_stamp)
+        used_full = True
+        logger.info(
+            "TNS public catalog full list: %d object(s), stamp %s",
+            len(full_table), full_stamp,
+        )
+    except Exception as exc:
+        logger.warning("TNS full catalog download failed (%s); using local cache", exc)
+        cached = None
+        try:
+            cached = _load_tns_public_cache(cache_path)
+        except Exception as cache_exc:
+            logger.warning("TNS public catalog cache unreadable (%s)", cache_exc)
+        if cached is None:
+            raise
+        pieces.append(cached)
+        stamp = _load_tns_stamp(stamp_path)
+        covered_until = _parse_tns_stamp_datetime(stamp.get("covered_until"))
+        full_stamp = stamp.get("full_stamp")
+        logger.info(
+            "TNS public catalog cache fallback (%d object(s), covered_until %s)",
+            len(cached), stamp.get("covered_until"),
+        )
+
+    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+    if covered_until is None:
+        covered_until = now_utc - timedelta(days=1)
+
+    daily_names = []
+    if (now_utc - covered_until) > timedelta(hours=24):
+        day = covered_until.date()
+        last_day = (now_utc - timedelta(days=1)).date()
+        while day <= last_day:
+            daily_names.append(f"tns_public_objects_{day.strftime('%Y%m%d')}.csv.zip")
+            day += timedelta(days=1)
+
+    deltas = []
+    for daily_name in daily_names[-14:]:
+        try:
+            table, stamp = _download_tns_table(
+                daily_name, base_url=base_url, timeout=min(timeout, 120)
+            )
+            start, end = tns_catalog_window(stamp)
+            deltas.append((start or datetime.min, end, daily_name, table, stamp))
+        except Exception as exc:
+            logger.warning("TNS daily delta %s skipped (%s)", daily_name, exc)
+
+    for hour in range(24):
+        hourly_name = f"tns_public_objects_{hour:02d}.csv.zip"
+        try:
+            table, stamp = _download_tns_table(
+                hourly_name, base_url=base_url, timeout=min(timeout, 60)
+            )
+            start, end = tns_catalog_window(stamp)
+            deltas.append((start or datetime.min, end, hourly_name, table, stamp))
+        except Exception as exc:
+            logger.warning("TNS hourly delta %s skipped (%s)", hourly_name, exc)
+
+    applied = []
+    skipped_covered = 0
+    for start, end, name, table, stamp in sorted(deltas, key=lambda item: (item[0], item[1] or item[0])):
+        if start is not None and covered_until is not None and start < covered_until:
+            skipped_covered += 1
+            continue
+        pieces.append(table)
+        applied.append({"file": name, "stamp": stamp, "rows": int(len(table))})
+        if end is not None and (covered_until is None or end > covered_until):
+            covered_until = end
+        logger.info(
+            "TNS delta applied: %s (%d row(s), %s)",
+            name, len(table), stamp,
+        )
+
+    table = merge_tns_public_tables(pieces)
+    logger.info(
+        "TNS public catalog merged: %d object(s) from full=%s plus %d delta file(s) "
+        "(%d downloaded, %d already covered by the full snapshot)",
+        len(table), used_full, len(applied), len(deltas), skipped_covered,
     )
-    table = parse_tns_public_objects_zip_bytes(z)
     if cache_path and len(table) > 0:
         try:
             from .sheets.sheetproc import _atomic_metadata_zstd_dump
             os.makedirs(os.path.dirname(cache_path) or ".", exist_ok=True)
             _atomic_metadata_zstd_dump(table, cache_path)
+            _save_tns_stamp(
+                stamp_path,
+                {
+                    "full_stamp": full_stamp,
+                    "covered_until": covered_until.strftime("%Y-%m-%d %H:%M:%S")
+                    if covered_until is not None else None,
+                    "n_rows": int(len(table)),
+                    "used_full": used_full,
+                    "deltas": applied,
+                    "updated_utc": now_utc.strftime("%Y-%m-%d %H:%M:%S"),
+                },
+            )
         except Exception as exc:
             logger.warning("TNS public catalog cache write failed: %s", exc)
     return table
@@ -843,6 +1042,10 @@ def _stale_local_group_ned(row, table, ned_block):
     return False
 
 
+def glade_directory():
+    return os.path.join(params["metadata"], "glade")
+
+
 def check_glade(row, table=None):
     coord = get_coord(row)
     if not coord:
@@ -850,18 +1053,17 @@ def check_glade(row, table=None):
 
     z_sn = _transient_redshift(row, table)
 
-    try:
-        result = Vizier.query_region(coord, radius=60*u.arcmin,
-            catalog='VII/281/glade2')
-    except requests.HTTPError as exc:
-        code = getattr(getattr(exc, "response", None), "status_code", None)
-        logger.warning("glade: query failed for %s (%s)", row["Name"], exc)
-        if code == 404:
-            return({'error': 'not found'})
-        return({'error': 'timeout data'})
-    except requests.RequestException as exc:
-        logger.warning("glade: query failed for %s (%s)", row["Name"], exc)
-        return({'error': 'timeout data'})
+    catalog = glade.load_catalog(glade_directory())
+    if catalog is not None:
+        result = [glade.query_region(catalog, coord, 1.0)]
+    else:
+        try:
+            result = Vizier.query_region(coord, radius=60*u.arcmin,
+                catalog='VII/281/glade2')
+        except requests.RequestException as exc:
+            # A 404 here is a VizieR outage, not an empty field, so retry it too.
+            logger.warning("glade: query failed for %s (%s)", row["Name"], exc)
+            return({'error': 'timeout data'})
 
     if len(result) == 0:
         result = _glade_empty_table()
@@ -909,8 +1111,11 @@ def check_glade(row, table=None):
     max_ang = []
     # Approximate separation in kpc (small-angle); pair with an angular ceiling.
     dist_ok = _col_unmasked(result["Dist"])
+    separations = SkyCoord(
+        np.asarray(result['RAJ2000'], dtype=float),
+        np.asarray(result['DEJ2000'], dtype=float), unit='deg',
+    ).separation(coord)
     for i, grow in enumerate(result):
-        c1 = SkyCoord(grow['RAJ2000'], grow['DEJ2000'], unit='deg')
         if dist_ok[i]:
             dist = grow['Dist'] * 1000.0
             dist_mpc = grow['Dist']
@@ -921,8 +1126,8 @@ def check_glade(row, table=None):
         else:
             dist = grow['z']*100.0*43.4*1000.0
             dist_mpc = dist / 1000.0
-        ang = c1.separation(coord).degree
-        sep.append(float(c1.separation(coord).radian * dist))
+        ang = separations[i].degree
+        sep.append(float(separations[i].radian * dist))
         sep_deg.append(float(ang))
         # In-footprint LG hosts may exceed GLADE_MAX_SEP_DEG; allow their footprint.
         lg = _local_group_by_name().get(str(grow['GWGC']).strip().upper())
@@ -995,7 +1200,11 @@ def get_hst_data(row, table=None):
     coord = get_coord(row)
     radius = 2.0 * u.arcmin
 
-    productlist = get_productlist(coord, radius, table=table)
+    try:
+        productlist = get_productlist(coord, radius, table=table)
+    except MastQueryError as exc:
+        logger.warning("mast hst: query failed for %s (%s)", row["Name"], exc)
+        return({'error': 'timeout data'})
 
     if productlist is None:
         return({'error': 'bad dict'})
@@ -1006,9 +1215,13 @@ def get_jwst_data(row, table=None):
     coord = get_coord(row)
     radius = 2.0 * u.arcmin
 
-    productlist = get_productlist(coord, radius, obstype='JWST',
-        insts=['MIRI','MIRI/IMAGE','NIRCAM','NIRCAM/IMAGE'],
-        table=table)
+    try:
+        productlist = get_productlist(coord, radius, obstype='JWST',
+            insts=['MIRI','MIRI/IMAGE','NIRCAM','NIRCAM/IMAGE'],
+            table=table)
+    except MastQueryError as exc:
+        logger.warning("mast jwst: query failed for %s (%s)", row["Name"], exc)
+        return({'error': 'timeout data'})
 
     if productlist is None:
         return({'error': 'bad dict'})
@@ -1204,8 +1417,11 @@ def _query_roman_frames(coord, radius):
     return mission.query_region(coordinates=coord, radius=radius_deg)
 
 
-def _roman_rows_to_products(frames):
-    """One science WFI exposure per filter/start time (detectors collapse)."""
+def _roman_rows_to_products(frames, coord):
+    """One science WFI exposure per filter/start time (detectors collapse).
+
+    Only detectors whose footprint contains ``coord`` count.
+    """
     products = Table(
         names=("instrument_name", "ra", "dec", "exptime", "filter", "start_time"),
         dtype=("<U32", float, float, float, "<U32", float),
@@ -1219,6 +1435,8 @@ def _roman_rows_to_products(frames):
             continue
         category = str(frame["dataset_category"]).strip().lower()
         if category and category != "detector":
+            continue
+        if not footprint_contains(frame["s_region"], coord):
             continue
         filt = str(frame["optical_element"]).strip().upper()
         if not filt or filt in {"DARK", "NONE", "--", "NAN"}:
@@ -1241,7 +1459,7 @@ def _roman_rows_to_products(frames):
 
 
 def get_roman_data(row, table=None):
-    """Public Roman/WFI science imaging near this position from MAST.
+    """Public Roman/WFI science imaging that covers this position, from MAST.
 
     Detector-level ``WFI_IMAGE`` rows are kept; darks, flats, and skycell
     mosaics are omitted. Duplicate detectors that share a filter and start
@@ -1256,7 +1474,7 @@ def get_roman_data(row, table=None):
     except Exception as exc:
         logger.warning("roman: query failed for %s (%s)", row["Name"], exc)
         return {"error": "timeout data"}
-    return {"data": _roman_rows_to_products(frames)}
+    return {"data": _roman_rows_to_products(frames, coord)}
 
 
 def _instrument_label(telescope, raw):
@@ -1413,10 +1631,9 @@ def preexplosion_seconds(row, table, mission):
     if discovery_mjd is None:
         return 0.0
     data = check_dict(table.meta, [row["Name"], mission, "data"])
-    total = 0.0
-    for prod in _exposure_table_before(data, discovery_mjd):
-        total += float(prod["exptime"])
-    return total
+    from .sheets.sheetproc import mission_pre_post_seconds
+    pre_post = mission_pre_post_seconds(data, discovery_mjd)
+    return pre_post[0] if pre_post is not None else 0.0
 
 
 def _osc_github_repo_list(disc_year):
@@ -1742,8 +1959,8 @@ def get_host_distance(row, table=None):
     url = url.format(name_fmt)
 
     try:
-        r = requests.get(url)
-    except requests.exceptions.ConnectionError:
+        r = requests.get(url, timeout=60)
+    except requests.exceptions.RequestException:
         logger.warning("ned distance connection error: %s", row['Name'])
         return({'error': 'timeout data'})
 
@@ -2669,17 +2886,12 @@ def _mission_exposure_total(row, table, mission, before_discovery):
     discovery_mjd = _discovery_mjd(row)
     if discovery_mjd is None:
         return '0.00'
+    from .sheets.sheetproc import mission_pre_post_seconds
     try:
-        start = np.asarray(data['start_time'], dtype=float)
-        exptime = np.asarray(data['exptime'], dtype=float)
+        pre, post = mission_pre_post_seconds(data, discovery_mjd)
     except (TypeError, ValueError):
         return '0.00'
-    ok = np.isfinite(start) & np.isfinite(exptime) & (exptime > 0)
-    if before_discovery:
-        ok &= start < discovery_mjd
-    else:
-        ok &= start > discovery_mjd
-    total = float(np.sum(exptime[ok])) if np.any(ok) else 0.0
+    total = pre if before_discovery else post
     if not is_number(total):
         return '0.00'
     return ('%10.2f' % total).strip()
@@ -2800,6 +3012,56 @@ def _mast_vstack_append(productlist, row_tables, obstype_label):
         return productlist
 
 
+def footprint_contains(s_region, coord):
+    """True when any POLYGON or CIRCLE in an STC-S ``s_region`` contains ``coord``.
+
+    Vertices are projected onto the tangent plane at ``coord``, so the archive's
+    negative right ascensions and fields that straddle 0h need no special case.
+    A missing or unreadable footprint cannot confirm coverage and returns False.
+    """
+    text = re.sub(r"\b(ICRS|FK5|FK4|J2000|B1950)\b", " ", str(s_region).upper())
+    ra0, dec0 = coord.icrs.ra.rad, coord.icrs.dec.rad
+    # Splitting on a captured keyword gives [prefix, shape, numbers, shape, ...].
+    parts = re.split(r"(POLYGON|CIRCLE)", text)
+    for shape, body in zip(parts[1::2], parts[2::2]):
+        values = np.array(
+            [float(v) for v in re.findall(r"[-+]?\d+\.?\d*(?:E[-+]?\d+)?", body)]
+        )
+        if shape == "CIRCLE":
+            # Some missions list circles with out-of-range declinations.
+            if len(values) >= 3 and abs(values[1]) <= 90:
+                center = SkyCoord(values[0], values[1], unit="deg")
+                if coord.icrs.separation(center).deg <= values[2]:
+                    return True
+            continue
+        if len(values) < 6:
+            continue
+        ra, dec = np.radians(values[: len(values) // 2 * 2].reshape(-1, 2)).T
+        cos_sep = (np.sin(dec0) * np.sin(dec)
+                   + np.cos(dec0) * np.cos(dec) * np.cos(ra - ra0))
+        if np.any(cos_sep <= 0):
+            continue
+        x = np.cos(dec) * np.sin(ra - ra0) / cos_sep
+        y = (np.cos(dec0) * np.sin(dec)
+             - np.sin(dec0) * np.cos(dec) * np.cos(ra - ra0)) / cos_sep
+        # Even-odd rule for a ray along +x from the target, which is the origin.
+        x2, y2 = np.roll(x, -1), np.roll(y, -1)
+        crosses = (y > 0) != (y2 > 0)
+        x_cross = x[crosses] - y[crosses] * (x2 - x)[crosses] / (y2 - y)[crosses]
+        if np.count_nonzero(x_cross > 0) % 2:
+            return True
+    return False
+
+
+def _is_detection_filter(filt):
+    """True for the HAP/HLA multi-band "total" product, which is not a bandpass."""
+    return str(filt).strip().lower() == 'detection'
+
+
+class MastQueryError(Exception):
+    """MAST did not answer, so coverage is unknown rather than absent."""
+
+
 def get_productlist(coord, search_radius, obstype='HST',
     insts=['ACS','WFC','WFPC2'], table=None):
 
@@ -2819,11 +3081,8 @@ def get_productlist(coord, search_radius, obstype='HST',
         astroquery.exceptions.TimeoutError,
         requests.exceptions.ChunkedEncodingError,
         TimeoutError,
-        requests.exceptions.HTTPError):
-        error = 'ERROR: MAST is not working currently working\n'
-        error += 'Try again later...'
-        logger.warning("mast: query_region failed; %s", error.replace('\n', ' '))
-        return(productlist)
+        requests.exceptions.RequestException) as exc:
+        raise MastQueryError(f"query_region: {exc}") from exc
 
     # Get rid of all masked rows (they aren't HST data anyway)
     obsTable = obsTable.filled()
@@ -2839,10 +3098,29 @@ def get_productlist(coord, search_radius, obstype='HST',
     # Get rid of short exposures (defined as 15s or less)
     masks.append([t > 15. for t in obsTable['t_exptime']])
 
+    # HAP "total" products stack every filter of a visit and share raw frames
+    # with the per-filter products. Left in, they win the filename dedup below
+    # and relabel real F814W/F475W frames as "detection".
+    masks.append([not _is_detection_filter(f) for f in obsTable['filters']])
+
+    # Flats, darks, and other calibration exposures carry sky coordinates too.
+    masks.append([str(i).strip().lower() != 'calibration'
+                  for i in obsTable['intentType']])
+
+    # The cone search also returns pointings that only come near the target.
+    masks.append([footprint_contains(s, coord) for s in obsTable['s_region']])
+
     # Apply the masks to the observation table
     mask = [all(l) for l in list(map(list, zip(*masks)))]
     obsTable = obsTable[mask]
 
+    # Frames shared by several products keep the first label after the filename
+    # dedup. Longest first makes that the full visit, for every frame alike.
+    if len(obsTable) > 1:
+        obsTable = obsTable[np.argsort(-np.asarray(obsTable['t_exptime'], dtype=float),
+                                       kind='stable')]
+
+    all_products = None
     # Iterate through each observation and download the correct product
     # depending on the filename and instrument/detector of the observation
     for obs in obsTable:
@@ -2852,7 +3130,11 @@ def get_productlist(coord, search_radius, obstype='HST',
             table.meta[obstype.lower()] is not None):
             obstype_table = table.meta[obstype.lower()]
             # key by start time
-            mask = obstype_table['start_time']==obs['t_min']
+            mask = np.array([
+                start == obs['t_min'] and not _is_detection_filter(filt)
+                for start, filt in zip(obstype_table['start_time'],
+                                       obstype_table['filter'])
+            ], dtype=bool)
             if len(obstype_table[mask])>0:
                 cached_slice = obstype_table[mask]
                 try:
@@ -2871,16 +3153,19 @@ def get_productlist(coord, search_radius, obstype='HST',
         if use_cached_products:
             continue
         try:
-            productList = Observations.get_product_list(obs)
+            # One request for every observation; MAST takes seconds per request.
+            if all_products is None:
+                logger.info("mast %s: requesting products for %d observation(s)",
+                            obstype.lower(), len(obsTable))
+                all_products = Observations.get_product_list(obsTable)
+            mask = (np.asarray(all_products['parent_obsid']).astype(str)
+                    == str(obs['obsid']))
             # Ignore the 'C' type products
             if obstype=='HST':
-                mask = productList['type']=='S'
-                productList = productList[mask]
-        except:
-            error = 'ERROR: MAST is not working currently working\n'
-            error += 'Try again later...'
-            logger.warning("mast: get_product_list failed; %s", error.replace('\n', ' '))
-            return(productlist)
+                mask &= np.asarray(all_products['type']) == 'S'
+            productList = all_products[mask]
+        except Exception as exc:
+            raise MastQueryError(f"get_product_list: {exc}") from exc
 
         _mast_strip_enrich_collisions(productList)
 
@@ -2909,8 +3194,10 @@ def get_productlist(coord, search_radius, obstype='HST',
         for p in productList:
             filename = p['productFilename']
 
-            # Cut down new HST filenames that start with hst_PROGID
-            filename = '_'.join(filename.split('_')[-2:])
+            # Cut down new HST filenames that start with hst_PROGID. JWST names
+            # stay whole: their last parts repeat between separate visits.
+            if filename.lower().startswith('hst_'):
+                filename = '_'.join(filename.split('_')[-2:])
             downloadFilenames.append(filename)
 
         dlfilenamecol = Column(downloadFilenames, name='downloadFilename')

@@ -93,12 +93,14 @@ def do_trim_metadata(sndata, keep_keys=TRIM_METADATA_KEEP_KEYS):
 
 
 def _send_new_volume_alerts(tables):
-    """Email only names that newly pass the progenitor cut.
+    """Email every name that newly enters the progenitor-alert ledger.
 
-    The spreadsheet is not the record of what was already announced. That
-    record is ``alerted.json`` in the metadata directory. Creating the file
-    records the sample that already qualifies and does not send mail.
-    A failed send is left out of the ledger so a later run can retry it.
+    Prior sheet membership does not suppress mail. An object that was already
+    analyzed while unclassified, or otherwise failed the cut, is emailed the
+    first time it passes and is written to ``alerted.json``. Names already in
+    the ledger stay silent. Creating the file records the sample that already
+    qualifies and does not send mail. A failed send is left out of the ledger
+    so a later run can retry it.
     """
     directory = util.params["metadata"]
     rows = util.qualifying_alert_rows(tables, ALERT_RECLASSIFICATION_SHEET_KEYS)
@@ -185,7 +187,7 @@ def main(
     # catalog feeds both new-object merge and optional reclassification.
     if download_yse or update_classification:
         profiler.start("tns_catalog_download")
-        logger.info("Loading TNS public objects catalog…")
+        logger.info("Loading TNS public objects catalog (full list + deltas)…")
         tns_public_table = util.fetch_tns_public_objects_table()
         logger.info(
             "TNS public catalog loaded: %d object(s)", len(tns_public_table)
@@ -394,7 +396,9 @@ def main(
 
         # Skip the full metadata rewrite when nothing moved and imaging is already
         # sidelined. Always save once while fat product tables are still inline.
-        skip_save = n_fetches == 0 and names_unchanged and not needs_slim
+        skip_save = (
+            n_fetches == 0 and names_unchanged and n_alerts == 0 and not needs_slim
+        )
         if skip_save:
             logger.info("metadata save: skipped (warm run, slim cache, unchanged)")
         else:

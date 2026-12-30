@@ -357,3 +357,101 @@ def test_sheets_api_requires_service_account_file(monkeypatch):
     monkeypatch.delenv("PROGENITORS_SERVICE_ACCOUNT_JSON", raising=False)
     with pytest.raises(FileNotFoundError, match="PROGENITORS_SERVICE_ACCOUNT_JSON"):
         _sheets_api()
+
+
+def test_detach_imaging_merges_existing_sidecar(tmp_path):
+    from astropy.table import Table
+
+    from progenitors.sheets.sheetproc import (
+        detach_imaging_from_meta,
+        imaging_path,
+        load_object_imaging,
+        _decompress_metadata_blob,
+    )
+
+    hst = Table(
+        rows=[("ACS/WFC", 10.0, 20.0, 1200.0, "F555W", 58000.12)],
+        names=("instrument_name", "ra", "dec", "exptime", "filter", "start_time"),
+    )
+    roman = Table(
+        rows=[("WFI", 10.0, 20.0, 41.1, "F158", 60000.5)],
+        names=("instrument_name", "ra", "dec", "exptime", "filter", "start_time"),
+    )
+    meta = {
+        "all_sndata": Table({
+            "Name": ["SN2026a"],
+            "Discovery Date": ["2026-01-01"],
+        }),
+        "SN2026a": {"hst": {"data": hst}},
+    }
+    detach_imaging_from_meta(meta, str(tmp_path))
+    meta["SN2026a"]["roman"] = {"data": roman}
+    detach_imaging_from_meta(meta, str(tmp_path))
+    with open(imaging_path(str(tmp_path), "SN2026a"), "rb") as handle:
+        imaging = _decompress_metadata_blob(handle.read())
+    assert set(imaging) == {"hst", "roman"}
+    assert len(imaging["hst"]["data"]) == 1
+    assert meta["SN2026a"]["hst"]["preexplosion_seconds"] == 1200.0
+    load_object_imaging(meta, "SN2026a", str(tmp_path))
+    assert len(meta["SN2026a"]["hst"]["data"]) == 1
+
+
+def test_detach_imaging_uses_live_table_discovery_when_all_sndata_stale(tmp_path):
+    """New ingest rows exist on the live table before all_sndata is refreshed."""
+    from astropy.table import Table
+
+    from progenitors.sheets.sheetproc import detach_imaging_from_meta
+
+    hst = Table(
+        rows=[("ACS/WFC", 10.0, 20.0, 900.0, "F555W", 58000.12)],
+        names=("instrument_name", "ra", "dec", "exptime", "filter", "start_time"),
+    )
+    live = Table({
+        "Name": ["2026tn300"],
+        "Discovery Date": ["2026-12-18 12:00:00"],
+    })
+    meta = {
+        # Stale snapshot from before the dummy was ingested.
+        "all_sndata": Table({"Name": ["old"], "Discovery Date": ["2020-01-01"]}),
+        "2026tn300": {"hst": {"data": hst}},
+    }
+    detach_imaging_from_meta(meta, str(tmp_path), table=live)
+    assert meta["2026tn300"]["hst"]["preexplosion_seconds"] == 900.0
+    assert "data" not in meta["2026tn300"]["hst"]
+
+
+def test_pre_post_seconds_count_each_exposure_once():
+    """Raw frames of one product all carry the full product exposure time."""
+    from astropy.table import Table
+
+    from progenitors.sheets.sheetproc import mission_pre_post_seconds
+
+    data = Table(
+        rows=[
+            ("WFC3/UVIS", 1085.0, "F814W", 56711.31075351),
+            ("WFC3/UVIS", 1085.0, "F814W", 56711.31075352),
+            ("WFC3/UVIS", 1098.0, "F475W", 56711.32825352),
+            ("WFC3/UVIS", 1098.0, "F475W", 56711.32825352),
+            ("ACS/WFC", 696.0, "F606W", 61500.0),
+        ],
+        names=("instrument_name", "exptime", "filter", "start_time"),
+    )
+    assert mission_pre_post_seconds(data, 61000.0) == (2183.0, 696.0)
+
+
+def test_detach_without_discovery_date_is_not_refetched(tmp_path):
+    from astropy.table import Table
+
+    from progenitors.sheets.sheetproc import detach_imaging_from_meta
+
+    frames = Table({"instrument_name": ["ACS/WFC"], "filter": ["F814W"],
+                    "start_time": [59000.0], "exptime": [500.0]})
+    table = Table({"Name": ["PS24cut"], "Discovery Date": [""]}, dtype=["U20", "U30"])
+    meta = {"PS24cut": {"hst": {"data": frames}}}
+    detach_imaging_from_meta(meta, str(tmp_path), table=table)
+    # Neither empty (which means "fetch again") nor a false zero.
+    assert meta["PS24cut"]["hst"] == {"in_sidecar": True}
+
+    table["Discovery Date"][0] = "2024-01-01 00:00:00"
+    detach_imaging_from_meta(meta, str(tmp_path), table=table)
+    assert meta["PS24cut"]["hst"] == {"preexplosion_seconds": 500.0, "postexplosion_seconds": 0.0}
