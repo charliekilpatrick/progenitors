@@ -73,8 +73,10 @@ def find_bandpass_file(inst_filt, bpdir=None):
     inst, _, filt = inst_filt.upper().replace("/", "_").rpartition("_")
     for words, prefix in _PREFIXES:
         if all(word in inst for word in words):
-            name = _files_by_upper_name(bpdir).get(
-                f"{prefix}.{filt}.dat".upper())
+            files = _files_by_upper_name(bpdir)
+            name = files.get(f"{prefix}.{filt}.dat".upper())
+            if name is None and filt.startswith("F0"):  # F0770W means F770W
+                name = files.get(f"{prefix}.F{filt[2:]}.dat".upper())
             return os.path.join(bpdir, name) if name else None
     return None
 

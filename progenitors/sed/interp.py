@@ -1,9 +1,21 @@
 """Two-dimensional interpolation and storage of model grids."""
+import importlib
 import os
 import pickle
+import sys
 
 import numpy as np
 from scipy.interpolate import RectBivariateSpline, RegularGridInterpolator
+
+# Older grids refer to a module that some SciPy versions no longer include
+for _name in ('array_api_compat', 'array_api_compat.numpy'):
+    try:
+        importlib.import_module('scipy._lib.' + _name)
+    except ImportError:
+        try:
+            sys.modules['scipy._lib.' + _name] = importlib.import_module(_name)
+        except ImportError:
+            pass
 
 
 class Interp2d:
@@ -45,13 +57,9 @@ class Interp2d:
         return out
 
 
-def _update(model):
-    """Rebuild interpolators pickled by SciPy versions before 1.14."""
+def update_interpolator(model):
+    """Rebuild a RegularGridInterpolator pickled before SciPy 1.14."""
     old = vars(model) if hasattr(model, '__dict__') else {}
-    if type(model).__name__ == 'interp2d':
-        # interp2d stored z flattened with x as the first axis
-        z = np.reshape(old['z'], (len(old['x']), len(old['y']))).T
-        return Interp2d(old['x'], old['y'], z, kind='cubic')
     if isinstance(model, RegularGridInterpolator) and 'grid' in old:
         return RegularGridInterpolator(
             old['grid'], old['values'], method=old['method'],
@@ -63,7 +71,7 @@ def load_models(path):
     """Read a pickled {filter: interpolator} grid written by any SciPy."""
     with open(path, 'rb') as f:
         models = pickle.load(f)
-    return {key: _update(model) for key, model in models.items()}
+    return {key: update_interpolator(model) for key, model in models.items()}
 
 
 def save_models(models, path):

@@ -6,6 +6,18 @@ and red supergiant models (Kilpatrick & Foley 2018). Supports MCMC (emcee)
 and nested sampling (dynesty). Model fit parameter names are in
 progenitors.settings.sed_analysis.MODEL_FIT_PARAMS.
 """
+import sys
+from pathlib import Path
+
+# ``python progenitors/sed/analysis.py ...`` loads this file as __main__, so relative
+# imports need the repo root on sys.path and an explicit package name.
+if __name__ == "__main__" and __package__ is None:
+    _repo_root = Path(__file__).resolve().parents[2]
+    _repo_root_s = str(_repo_root)
+    if _repo_root_s not in sys.path:
+        sys.path.insert(0, _repo_root_s)
+    __package__ = "progenitors.sed"
+
 import warnings
 warnings.filterwarnings('ignore')
 
@@ -15,9 +27,14 @@ from astropy.coordinates import SkyCoord
 from astropy.table import vstack, Column, Table
 
 from scipy import integrate, interpolate
-if not hasattr(integrate, "simps"):
-    integrate.simps = integrate.simpson
-
+# SciPy >= 1.14 renamed integrate.simps -> integrate.simpson.
+try:
+    _simps = integrate.simps
+except AttributeError:
+    def _simps(y, x=None, dx=1.0, axis=-1):
+        if x is not None:
+            return integrate.simpson(y, x=x, axis=axis)
+        return integrate.simpson(y, dx=dx, axis=axis)
 
 import emcee
 try:
@@ -27,7 +44,6 @@ except ImportError:
     dynesty = None
     _HAS_DYNESTY = False
 import os
-import sys
 import math
 import glob
 import astropy
@@ -43,6 +59,7 @@ from . import constants
 from . import utilities
 from . import dust
 from . import bandpasses as bandpass_files
+from . import blackbody
 from . import interp
 from .interp import Interp2d
 from progenitors.settings.sed_analysis import MODEL_FIT_PARAMS
@@ -76,7 +93,6 @@ class sed_fitter(object):
                 'grams': {'interp': 'interpolate/grams.pkl'},
                 'mist': {'suffix': {'cmd': 'M.track.eep.cmd',
                                     'theoretical':'M.track.eep'}},
-                'blackbody':{'interp':'interpolate/blackbody.pkl'},
                 'phoenix': {'input': 'templates/phoenix_m00_g45.fits'},
                 'extinction':{'file':'extinction'}
         }
@@ -198,7 +214,7 @@ class sed_fitter(object):
             'rsg_sil_10': self.compute_rsg_mag,
             'rsg_grp_10': self.compute_rsg_mag,
             'grams': self.compute_grams_mag,
-            'phoenix': self.compute_phoenix_mag,
+            'phoenix': self.compute_template_mag,
         }
 
         self.load_model_functions = {
@@ -242,7 +258,8 @@ class sed_fitter(object):
         parser.add_argument('--niter','-n', type=int, default=1,
             help='Number of iterations over which to perform emcee')
         parser.add_argument('--nsteps', type=int, default=500,
-            help='Number of steps to perform with emcee')
+            help='Number of steps to perform with emcee. Use 0 to report '+\
+            'results from an existing backend without adding samples.')
         parser.add_argument('--nwalkers', type=int, default=1000,
             help='Number of walkers to pass to emcee')
         parser.add_argument('--extinction', default=False, action='store_true',
@@ -432,9 +449,9 @@ class sed_fitter(object):
 
         elam = 10**(-0.4 * a_wave)
 
-        # Attenuation factor.  Must be in flam, the unit that .flux returns, or
-        # the values come back multiplied by the photon energy
-        sp = S.ArraySpectrum(wave, elam, fluxunits='flam')
+        # Multiplicative transmission; use PHOTLAM so synphot accepts the
+        # empirical spectrum (same convention as calculate_extinction).
+        sp = S.ArraySpectrum(wave, elam, fluxunits='photlam')
 
         return(sp)
 
@@ -505,9 +522,9 @@ class sed_fitter(object):
                 if not mask[i]: continue
                 inst_filt = self.get_inst_filt(row)
                 bp = self.inst_filt_to_bandpass(inst_filt)
-                if bp.name not in self.ab_to_vega.keys():
-                    self.ab_to_vega[bp.name] = self.get_ab_to_vega(bp)
-                conv = self.ab_to_vega[bp.name]
+                if inst_filt not in self.ab_to_vega.keys():
+                    self.ab_to_vega[inst_filt] = self.get_ab_to_vega(bp)
+                conv = self.ab_to_vega[inst_filt]
                 mag = self.phottable['magnitude'][i]
                 self.phottable['magnitude'][i]=mag-conv
 
@@ -517,9 +534,9 @@ class sed_fitter(object):
             for i,row in enumerate(self.phottable):
                 inst_filt = self.get_inst_filt(row)
                 bp = self.inst_filt_to_bandpass(inst_filt)
-                if bp.name not in self.ab_to_vega.keys():
-                    self.ab_to_vega[bp.name] = self.get_ab_to_vega(bp)
-                conv = self.ab_to_vega[bp.name]
+                if inst_filt not in self.ab_to_vega.keys():
+                    self.ab_to_vega[inst_filt] = self.get_ab_to_vega(bp)
+                conv = self.ab_to_vega[inst_filt]
                 mag = self.phottable['magnitude'][i]
                 self.phottable['magnitude'][i]=mag+conv
 
@@ -573,68 +590,20 @@ class sed_fitter(object):
 
             print(f'Got R_filter for {inst_filt}')
 
-    # If we are using interpolated magnitudes, calculate an array of blackbody
-    # magnitudes within the bounds on temperature and luminosity
-    def load_blackbodies(self, phottable):
+    def load_blackbodies(self, phottable, **kwargs):
+        """
+        Blackbody magnitudes versus temperature, from the Planck function.
 
-        inst_filt = [self.get_inst_filt(row) for row in phottable]
-        # Make sure every value is unique
-        inst_filt = list(np.unique(inst_filt))
-        bandpasses = [self.inst_filt_to_bandpass(i) for i in inst_filt]
+        Splines in log T hold absolute AB magnitudes for 1 Lsun, so luminosity
+        is an exact offset and nothing needs to be stored between runs.
+        """
+        inst_filt = list(np.unique([self.get_inst_filt(r) for r in phottable]))
+        logT = np.linspace(*np.log10(self.bounds['temperature']), 500)
+        mags = self.compute_blackbody_mag(inst_filt, 0.0, 10**logT)
+        spline = interpolate.CubicSpline(logT, mags, axis=1)
 
-        # Luminosity is given in log-space, and calculate temperature with a
-        # log distribution (although it is input as temp, not np.log10(temp))
-        lum_bounds = self.bounds['luminosity']
-        temp_bounds = np.log10(np.array(self.bounds['temperature']))
-        Lval = np.linspace(lum_bounds[0], lum_bounds[1], 30)
-        logTval = np.linspace(temp_bounds[0], temp_bounds[1], 50)
-
-        if self.verbose:
-            print('\n\nCreating grid of blackbodies with')
-            print('logL_min={0}, logL_max={1}, T_min={2}, T_max={3}'.format(
-                np.min(Lval), np.max(Lval), 10**np.min(logTval),
-                10**np.max(logTval)))
-
-        # Unpickle model mag function if it already exists
-        bbfile = self.dirs['data']+self.files['blackbody']['interp']
-        if os.path.exists(bbfile):
-            models = interp.load_models(bbfile)
-            # Remove inst_filt pairs that we don't need to calculate
-            for key in models.keys():
-                if key in inst_filt:
-                    if self.verbose:
-                        print(key,'already in model file')
-                    inst_filt.remove(key)
-            # Exit if we have all models
-            if not inst_filt:
-                return(models)
-        else:
-            models = {}
-
-        # Create models for the ones that don't already exist
-        mags = {}
-        for val in inst_filt:
-            mags[val] = np.zeros((len(logTval), len(Lval)))
-
-        bar = progressbar.ProgressBar(max_value=len(Lval)*len(logTval))
-        bar.start()
-        for i,L in enumerate(Lval):
-            for j,logT in enumerate(logTval):
-                mag = self.compute_blackbody_mag(inst_filt, L, 10**logT)
-                bar.update(i*len(logTval)+j+1)
-                for k,val in enumerate(inst_filt):
-                    mags[val][j,i]=mag[k]
-
-        bar.finish()
-
-        for val in inst_filt:
-            models[val] = Interp2d(Lval, logTval, mags[val],
-                kind='cubic')
-
-        # Save models back to pickle file
-        interp.save_models(models, bbfile)
-
-        return(models)
+        return({'index': {val: i for i,val in enumerate(inst_filt)},
+            'mag': spline})
 
     # Load model magnitudes given the filters in the input phottable (i.e., for
     # passbands for photometry tables).  Magnitudes will be stored in an
@@ -680,7 +649,7 @@ class sed_fitter(object):
             sp0.convert('flam')
 
             # Normalize the spectrum so it integrates to 1 over range
-            scale = 1./integrate.simps(sp0.flux, x=sp0.wave)
+            scale = 1./_simps(sp0.flux, sp0.wave)
             sp0 = sp0 * scale * constants.PICKLES_CONST
 
             spectra.append(sp0)
@@ -792,7 +761,7 @@ class sed_fitter(object):
         return({'index': {val: i for i,val in enumerate(inst_filt)},
             'mag': lambda logT: spline(logT) + offset})
 
-    def compute_phoenix_mag(self, inst_filt, lum, temp, *args):
+    def compute_template_mag(self, inst_filt, lum, temp, *args):
         mags = self.models['mag'](np.log10(temp)) - 2.5 * lum
         return(mags[[self.models['index'][val] for val in inst_filt]])
 
@@ -966,7 +935,7 @@ class sed_fitter(object):
     def get_bandpasses(self, inst_filt, redo=False, save=True):
 
         if (self.bandpasses and not redo and isinstance(inst_filt, list) and
-            len(inst_filt)==len(self.bandpasses)):
+            getattr(self, '_bandpass_inst_filt', None) == list(inst_filt)):
             return(self.bandpasses)
 
         bpdir = self.dirs['bandpass']
@@ -983,6 +952,7 @@ class sed_fitter(object):
 
         if save:
             self.bandpasses = bandpasses
+            self._bandpass_inst_filt = list(inst_filt)
 
         return(bandpasses)
 
@@ -1014,43 +984,37 @@ class sed_fitter(object):
 
         return(mags)
 
-    def blackbody(self, temp, wave=None):
-        if not wave:
-            wave = 0.1 + 0.1*np.arange(9e5)
-
-        flux = 1./wave**5 * 1./(np.exp(143843215./(wave*temp))-1.0)
-
-        bb = S.ArraySpectrum(wave, flux, waveunits='angstrom', fluxunits='flam')
-
-        return(bb)
-
     def create_blackbody(self, lum, temp):
-        bb = S.BlackBody(temp)
-        bb.convert('fnu')
+        """Spectrum at 10 pc in flam; lum is log10(L/Lsun), temp is in K."""
+        wave = np.geomspace(100.0, 1.0e7, 20000)
+        return(S.ArraySpectrum(wave, blackbody.blackbody_flux(wave, temp, lum),
+            waveunits='angstrom', fluxunits='flam'))
 
-        scale = constants.BB_SCALE/temp**4 * 10**lum
-        bb = scale * bb
+    def compute_blackbody_mag(self, inst_filt, lum, temp, *args):
+        """
+        Absolute AB magnitudes (or colors) of a blackbody.
 
-        return(bb)
+        Returns an array with one entry per filter; if temp is an array, the
+        shape is (filters, temperatures).
+        """
+        mags = []
+        for bps in self.get_bandpasses(inst_filt):
+            vals = [blackbody.blackbody_magnitudes(temp,
+                *S.bandpass_curve(bp)) - 2.5 * lum for bp in bps]
+            mags.append(vals[0] if len(vals)==1 else vals[0] - vals[1])
 
-    def compute_blackbody_mag(self, inst_filt, *args):
-
-        # Get blackbody with right temperature and lum
-        bb = self.create_blackbody(*args)
-
-        # Get bandpasses and compute mags
-        bandpasses = self.get_bandpasses(inst_filt)
-        mags = self.compute_synphot_mag(bb, bandpasses)
-
-        return(mags)
+        return(np.array(mags))
 
     def get_interpolated_mag(self, inst_filt, *args):
-        if self.model_type=='pickles' or self.model_type=='blackbody':
+        if self.model_type=='blackbody':
+            mags = self.compute_template_mag(inst_filt, *args)
+        elif self.model_type=='pickles':
             if self.options.use_variance:
                 lum, temp, _ = args
             else:
                 lum, temp = args
-            mags = np.array([self.models[i](lum, np.log10(temp)).item()
+            mags = np.array([
+                self.models[i](lum, np.log10(temp)).item()
                 for i in inst_filt])
         elif 'rsg' in self.model_type:
             if self.options.use_variance:
@@ -1083,11 +1047,21 @@ class sed_fitter(object):
 
         return(sp)
 
+    def _rsg_dust_model(self):
+        """Map CLI dust composition/width onto the dust opacity model key."""
+        comp = 'grp'
+        width = 2
+        if getattr(self, 'options', None) is not None:
+            comp = getattr(self.options, 'dust_comp', comp)
+            width = getattr(self.options, 'dust_width', width)
+        prefix = 'g' if 'grp' in str(comp) else 's'
+        return f'{prefix}{int(width)}'
+
     def create_rsg(self, tau_V, lum, temp, dust_temp, sptype='all'):
         # RSG model takes luminosity in Lsol as input
         scaled_lum = 10**lum
         spec = dust.get_ext_bb((tau_V, scaled_lum, temp, dust_temp),
-            sptype=sptype)
+            sptype=sptype, dust_model=self._rsg_dust_model())
 
         return(spec)
 
@@ -1495,16 +1469,24 @@ class sed_fitter(object):
 
         if rng is None: rng = np.random
 
-        # Phoenix luminosities can be zero or negative in log space, so scatter
-        # log luminosity additively and the other parameters by a factor
-        if self.model_type=='phoenix':
-            init_pos = guess * rng.lognormal(0.0, 0.1*sigma, (nwalkers, ndim))
-            lidx = self.model_fit_params.index('luminosity')
-            init_pos[:,lidx] = guess[lidx] + rng.normal(0.0, 0.5*sigma, nwalkers)
-            return(init_pos)
+        def draw(n):
+            # Log luminosity can be zero or negative, so for these models it is
+            # scattered additively and the other parameters by a factor
+            if self.model_type in ('phoenix', 'blackbody'):
+                width = 0.1 if self.model_type=='phoenix' else 0.5
+                pos = guess * rng.lognormal(0.0, width*sigma, (n, ndim))
+                lidx = self.model_fit_params.index('luminosity')
+                pos[:,lidx] = guess[lidx] + rng.normal(0.0, 0.5*sigma, n)
+                return(pos)
+            return(guess * rng.lognormal(1.0, sigma, (n, ndim)))
 
-        init_pos = [guess * rng.lognormal(1.0, sigma, ndim)
-            for i in range(nwalkers)]
+        # A walker that starts out of bounds has zero probability and can stay
+        # there for the whole run, so draw those again
+        init_pos = draw(nwalkers)
+        for _ in range(1000):
+            bad = np.array([self.check_bounds(p) for p in init_pos])
+            if not np.any(bad): break
+            init_pos[bad] = draw(np.sum(bad))
 
         return(init_pos)
 
@@ -1815,8 +1797,13 @@ class sed_fitter(object):
         if seed is not None:
             sampler.random_state = rng.get_state()
 
-        # Run MCMC step - slow
-        sampler.run_mcmc(init_pos, nsteps, progress=self.verbose)
+        # Run MCMC step - slow. nsteps=0 reloads an existing backend and
+        # reports results without appending more samples.
+        if nsteps > 0:
+            sampler.run_mcmc(init_pos, nsteps, progress=self.verbose)
+        elif not use_backend_pos:
+            print('ERROR: --nsteps 0 requires an existing backend. Exiting...')
+            sys.exit(1)
 
         # Read current model probabilities, samples, and blobs from backend
         reader = self.load_backend(self.model_type, self.phottable)
@@ -1892,7 +1879,7 @@ class sed_fitter(object):
             lidx = np.array(['lum' in par for par in self.model_fit_params])
             tidx = np.array(['temperature' in par for par in self.model_fit_params])
             lum = 10**sample[:, lidx]
-            temp = sample[:, tidx] / 5777
+            temp = sample[:, tidx] / constants.SOLAR_TEFF
             radius = np.sqrt(lum / temp**4)
             r = self.calculate_param_best_fit(radius, prob, ndim, 'radius')
 
@@ -1913,13 +1900,13 @@ class sed_fitter(object):
             for i, p in enumerate(param_sample):
                 p[1] = 10**p[1]
                 bar.update(i)
-                bb_lum.append(dust.get_bb_lum(p))
+                bb_lum.append(dust.get_bb_lum(p, dust_model=self._rsg_dust_model()))
             bar.finish()
             bb_lum = np.array(bb_lum)
 
             tidx = np.array(['dust_temp' in par for par in self.model_fit_params])
             kidx = np.array(['tau' in par for par in self.model_fit_params])
-            dust_temp = param_sample[:, tidx] / 5777
+            dust_temp = param_sample[:, tidx] / constants.SOLAR_TEFF
             dust_temp = dust_temp[:, 0]
             radius = np.sqrt(bb_lum / dust_temp**4)
             tau = param_sample[:, kidx]
@@ -2149,8 +2136,10 @@ class sed_fitter(object):
         test = self.extinction_law(self.waves, Av, Rv)
         flat = np.zeros(len(self.waves))+1.0
 
-        test1 = S.ArraySpectrum(self.waves, flat)
-        test2 = S.ArraySpectrum(self.waves, flat*test.flux)
+        # Same flux unit as extinction_law (photlam): band extinction is
+        # Delta m between uniform and transmitted spectra in that unit.
+        test1 = S.ArraySpectrum(self.waves, flat, fluxunits='photlam')
+        test2 = S.ArraySpectrum(self.waves, flat * test.flux, fluxunits='photlam')
 
         kwargs = {'force': 'taper', 'binset': self.waves}
 
@@ -2271,8 +2260,10 @@ class sed_fitter(object):
 
             elif val[3] < val[1]:
                 chi='inf'
+                lik='nan'
             else:
                 chi='nan'
+                lik='nan'
             print(fmt.format(mjd=val[4], inst=val[0], mag='%2.4f'%float(val[1]),
                 err='%.4f'%float(val[2]), model='%2.4f'%float(val[3]),
                 lik=lik, cum_lik='%.4f'%running_likelihood,
@@ -2291,12 +2282,22 @@ class sed_fitter(object):
 
     def get_wavelength_widths(self, spectrum, bandpasses):
 
+        def _to_aa(val):
+            # synphot pivot()/rectwidth() return astropy Quantity; older returns float.
+            if hasattr(val, 'to_value'):
+                return float(val.to_value(u.AA))
+            if hasattr(val, 'value'):
+                return float(val.value)
+            return float(val)
+
         wave = [] ; width = []
         for bp in bandpasses:
-            kwargs = {'force':'taper','binset': self.waves}
-            obs = S.Observation(spectrum, bp, **kwargs)
-            wave.append(bp.pivot())
-            width.append(bp.rectwidth()/2.)
+            # Pivot wavelength and rectangular width come from the bandpass
+            # itself. Observing the model spectrum is unnecessary here and
+            # fails when a dusty RSG SED (0.2-10 um) does not overlap a
+            # long-wavelength filter such as MIRI F2100W.
+            wave.append(_to_aa(bp.pivot()))
+            width.append(_to_aa(bp.rectwidth())/2.)
 
         return(np.array(wave), np.array(width))
 

@@ -108,6 +108,9 @@ def test_filter_names_ignore_case():
                  "PS1_GPC1_R", "ASASSN_V", "wfc3_uvis_f814w"):
         assert find_bandpass_file(name) is not None, name
     assert find_bandpass_file("WFC3_UVIS_F999W") is None
+    # Zero-padded names, without breaking filters that really start with F0
+    assert find_bandpass_file("JWST_MIRI_F0770W").endswith("F770W.dat")
+    assert find_bandpass_file("JWST_NIRCAM_F070W").endswith("F070W.dat")
 
 
 def test_niri_wavelength_units():
@@ -146,7 +149,7 @@ def test_solar_magnitudes_match_templates(tmp_path):
     assert len(names) > 200
     pivot = np.array([pivot_wavelength(*read_bandpass(find_bandpass_file(n)))
                       for n in names])
-    resid = mag - fit.compute_phoenix_mag(names, 0.0, SUN_TEFF)
+    resid = mag - fit.compute_template_mag(names, 0.0, SUN_TEFF)
     assert np.all(np.isfinite(resid))
     # Below 3800 A the templates are less accurate and lines matter more
     optical_ir = pivot > 3800
@@ -200,7 +203,7 @@ def _jackknife_errors(fit, scatter, nblocks=8):
     def refit(omit):
         keep = np.setdiff1d(np.arange(len(mag)), omit)
         def resid(par):
-            model = fit.compute_phoenix_mag(names, par[0], 1e3 * par[1])
+            model = fit.compute_template_mag(names, par[0], 1e3 * par[1])
             return ((mag - model) / sigma)[keep]
         return least_squares(resid, [0.1, 5.5], x_scale=[0.01, 0.1]).x
 

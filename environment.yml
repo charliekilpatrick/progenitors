@@ -13,6 +13,7 @@ dependencies:
   - numpy
   - requests
   - pandas
+  - lxml
   - astroquery
   - dustmaps
   - synphot>=1.6

@@ -1,4 +1,4 @@
-"""Tests for progenitors.sed.interp and the bundled blackbody grid."""
+"""Tests for progenitors.sed.interp and the bundled model grids."""
 import os
 
 import numpy as np
@@ -33,21 +33,6 @@ def test_failed_save_keeps_existing_file(tmp_path):
         save_models({'F': lambda: None}, path)  # cannot be pickled
     assert load_models(path) == {'F': 1}
     assert os.listdir(tmp_path) == ['grid.pkl']
-
-
-def test_bundled_blackbody_grid():
-    """The stored grid can be evaluated and agrees with a direct calculation."""
-    pytest.importorskip('synphot')
-    pytest.importorskip('emcee')
-    from progenitors.sed import analysis
-    fit = analysis.sed_fitter(verbose=False)
-    grid = load_models(fit.dirs['data'] + fit.files['blackbody']['interp'])
-    for name in ('WFC3_UVIS_F555W', 'WFC3_UVIS_F814W'):
-        for lum, temp in ((1.0, 3500.0), (4.5, 8000.0)):
-            fit.bandpasses = []
-            direct = fit.compute_blackbody_mag([name], lum, temp)[0]
-            assert grid[name](lum, np.log10(temp)) == pytest.approx(
-                direct, abs=0.01)
 
 
 def test_bundled_rsg_grid():

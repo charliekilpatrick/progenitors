@@ -1,7 +1,7 @@
 """
 SED plotting and fitting constants.
 
-Includes colors (RGB tuples), physical constants (e.g. SOLAR_LUM_CGS, BB_SCALE),
+Includes colors (RGB tuples), physical constants (e.g. SOLAR_LUM_CGS, SOLAR_FLUX_10PC),
 dust/RSG scaling constants, and alternate column names for photometry tables.
 """
 import numpy as np
@@ -38,12 +38,12 @@ palette = [red,orange,goldenrod,green,blue,magenta]
 
 SOLAR_LUM_CGS = u.solLum.to(u.erg/u.second)
 
+# Effective temperature of the Sun in K (IAU 2015)
+SOLAR_TEFF = 5772.0
+
 # Flux of 1 Lsun (IAU 2015) at 10 pc in erg/s/cm2
 SOLAR_FLUX_10PC = (1.0*u.solLum/(4*np.pi*(10.0*u.pc)**2)).to(
     u.erg/u.s/u.cm**2).value
-
-# Convert normalized blackbody (synphot) to solar luminosity flux units
-BB_SCALE = 1.1483949e19
 
 # Converts pickles spectrum normalized to 1 to solar luminosity flux units
 PICKLES_CONST = 3.08397467e-7

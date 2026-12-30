@@ -1,4 +1,15 @@
 """Plot SEDs, HR/CMD diagrams, light curves, and corner plots from sed_fitter results."""
+import sys
+from pathlib import Path
+
+# Allow ``python progenitors/sed/plotting/sed_plots.py ...``: the relative imports
+# need the repo root on sys.path and an explicit package name.
+if __name__ == "__main__" and __package__ is None:
+    _repo_root = str(Path(__file__).resolve().parents[3])
+    if _repo_root not in sys.path:
+        sys.path.insert(0, _repo_root)
+    __package__ = "progenitors.sed.plotting"
+
 import warnings
 warnings.filterwarnings('ignore')
 
@@ -11,8 +22,15 @@ from numpy.random import rand
 import copy
 
 from scipy import integrate
-if not hasattr(integrate, "simps"):
-    integrate.simps = integrate.simpson
+
+# SciPy >= 1.14 renamed integrate.simps -> integrate.simpson.
+try:
+    _simps = integrate.simps
+except AttributeError:
+    def _simps(y, x=None, dx=1.0, axis=-1):
+        if x is not None:
+            return integrate.simpson(y, x=x, axis=axis)
+        return integrate.simpson(y, dx=dx, axis=axis)
 
 import matplotlib
 import matplotlib.pyplot as plt
@@ -89,7 +107,7 @@ def plot_hr_from_progenitors(progenitors_file=None, outpath=None, figsize=None):
     progenitors_file : str, optional
         Path to the progenitor catalog. Default: progenitors/sed/data/progenitors.dat.
     outpath : str, optional
-        Full path for the output figure. Default: progenitors/sed/figures/progenitors_hr.png.
+        Full path for the output figure. Default: progenitors/sed/figures/progenitors_hr.eps.
     figsize : tuple, optional
         (width, height) in inches. Default: (8, 6).
     """
@@ -101,7 +119,7 @@ def plot_hr_from_progenitors(progenitors_file=None, outpath=None, figsize=None):
     if outpath is None:
         figdir = _sed_figures_dir()
         os.makedirs(figdir, exist_ok=True)
-        outpath = os.path.join(figdir, 'progenitors_hr.png')
+        outpath = os.path.join(figdir, "progenitors_hr.eps")
     else:
         os.makedirs(os.path.dirname(os.path.abspath(outpath)) or '.', exist_ok=True)
 
@@ -146,7 +164,11 @@ def plot_hr_from_progenitors(progenitors_file=None, outpath=None, figsize=None):
     ax.legend(loc='lower left', fontsize=9)
     ax.grid(True, alpha=0.3)
     plt.tight_layout()
-    plt.savefig(outpath, format='png', dpi=150)
+    ext = os.path.splitext(outpath)[1].lower()
+    if ext == ".eps":
+        plt.savefig(outpath, format="eps", bbox_inches="tight", pad_inches=0.02)
+    else:
+        plt.savefig(outpath, format="png", dpi=150)
     plt.close()
     return outpath
 
@@ -164,7 +186,7 @@ class sed_plot(object):
 
         rc('font',**{'family':'serif','serif':['Times'],
             'size':5.0*self.figsize})
-        rc('text', usetex=True, color=black)
+        rc('text', usetex=False, color=black)
 
         flux_fmt = r'$_{\lambda}$'+' [10'+r'$^{0}$'
         flux = '{0}{1} {2}]'
@@ -420,7 +442,7 @@ class sed_plot(object):
                 bbwave = bbwave[idx]
                 bbsflux = bbsflux[idx]
 
-                bbflux = np.abs(integrate.simps(bbwave, x=bbsflux))
+                bbflux = np.abs(_simps(bbwave, bbsflux))
 
                 distcm = self.fit.distance[0]*3.086e+24
                 lum = np.abs(4*np.pi*(distcm)**2*bbflux)
@@ -520,14 +542,14 @@ class sed_plot(object):
 
         if self.options.plot_title:
             ax.set_title(self.options.plot_title)
-        else:
-            ax.set_title(r"$R_{\rm out}/R_{\rm in}$=10")
 
         print(ax.get_ylim())
         print(ax.get_xlim())
 
         # Outfile
         outfile = self.options.objname.strip() + '_sed.eps'
+        if int(getattr(self.options, 'dust_width', 2)) == 10:
+            outfile = self.options.objname.strip() + '_s10_sed.eps'
         outfile = os.path.join(self.outdir, outfile)
         self.close_plot(outfile)
 

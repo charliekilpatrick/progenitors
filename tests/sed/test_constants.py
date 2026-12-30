@@ -26,9 +26,9 @@ def test_palette():
 
 
 def test_physical_constants():
-    from progenitors.sed.constants import SOLAR_LUM_CGS, BB_SCALE, PICKLES_CONST
+    from progenitors.sed.constants import SOLAR_LUM_CGS, SOLAR_FLUX_10PC, PICKLES_CONST
     assert SOLAR_LUM_CGS > 0
-    assert BB_SCALE > 0
+    assert SOLAR_FLUX_10PC > 0
     assert PICKLES_CONST > 0
 
 

@@ -62,6 +62,14 @@ Utilities
    :undoc-members:
    :show-inheritance:
 
+Blackbody
+---------
+
+.. automodule:: progenitors.sed.blackbody
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 Plotting
 --------
 
