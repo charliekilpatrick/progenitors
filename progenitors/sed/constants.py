@@ -4,6 +4,7 @@ SED plotting and fitting constants.
 Includes colors (RGB tuples), physical constants (e.g. SOLAR_LUM_CGS, BB_SCALE),
 dust/RSG scaling constants, and alternate column names for photometry tables.
 """
+import numpy as np
 from astropy import units as u
 from astropy.constants import astropyconst20 as const
 
@@ -36,6 +37,10 @@ lightred=color(255,178,178)
 palette = [red,orange,goldenrod,green,blue,magenta]
 
 SOLAR_LUM_CGS = u.solLum.to(u.erg/u.second)
+
+# Flux of 1 Lsun (IAU 2015) at 10 pc in erg/s/cm2
+SOLAR_FLUX_10PC = (1.0*u.solLum/(4*np.pi*(10.0*u.pc)**2)).to(
+    u.erg/u.s/u.cm**2).value
 
 # Convert normalized blackbody (synphot) to solar luminosity flux units
 BB_SCALE = 1.1483949e19

@@ -5,7 +5,7 @@
 Methods for downloading, organizing, and analyzing data for progenitor systems of explosive transients (e.g., supernovae). Includes a Google Sheets–driven pipeline, SED fitting from photometry, and the Davies et al. (2018) progenitor analysis (luminosity function and mass MC) in Python.
 
 **Version:** `progenitors.__version__` (single source: `progenitors._version`).  
-**Python:** 3.12+
+**Python:** 3.12 to 3.14 (tested); 3.14 recommended
 
 ---
 
@@ -29,10 +29,10 @@ From the **repository root**:
 
 ```bash
 pip install -e .
-pip install -e ".[dev]"   # pytest, sphinx, sphinx-rtd-theme
+pip install -e ".[dev]"   # pytest, sphinx, and the SED fitting packages used by the tests
 ```
 
-**Optional extras:** `[sed]`, `[sed_hst]` (stsynphot), `[sed_fit]` (emcee, dynesty).
+**Optional extras:** `[sed]`, `[sed_hst]` (stsynphot), `[sed_fit]` (emcee, dynesty, extinction, matplotlib, corner).
 
 **Conda:** `conda env create -f environment.yml && conda activate progenitors && pip install -e .`
 

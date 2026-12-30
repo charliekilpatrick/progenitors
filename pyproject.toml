@@ -8,6 +8,11 @@ dynamic = ["version"]
 description = "Methods for downloading and analyzing data for progenitor systems of explosive transients"
 readme = "README.md"
 requires-python = ">=3.12"
+classifiers = [
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+]
 dependencies = [
     "astropy>=5",
     "numpy",
@@ -28,8 +33,16 @@ dev = [
     "pytest-cov>=4",
     "sphinx>=7",
     "sphinx-rtd-theme",
+    # needed to run the SED fitter and plotting tests
+    "corner",
+    "dynesty",
+    "emcee",
+    "extinction",
+    "h5py",
+    "matplotlib",
+    "progressbar2",
 ]
-# HST/JWST filter names (e.g. wfc3,uvis1,f438w) require stsynphot
+# HST/JWST filters that are not in sed/data/bandpass require stsynphot
 sed = [
     "synphot>=1.6",
 ]
@@ -39,7 +52,12 @@ sed_hst = [
 ]
 sed_fit = [
     "emcee",
+    "corner",
     "dynesty",
+    "extinction",
+    "h5py",
+    "matplotlib",
+    "progressbar2",
 ]
 
 [project.scripts]

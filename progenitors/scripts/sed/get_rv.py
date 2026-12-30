@@ -75,7 +75,7 @@ def extinction_law(wave, Av, Rv, deredden=False):
         elam = 10**(-0.4 * Alam)
         if deredden: elam = 1./elam
 
-        sp = S.ArraySpectrum(wave, elam, fluxunits='count')
+        sp = S.ArraySpectrum(wave, elam, fluxunits='flam')
 
         return(sp)
 

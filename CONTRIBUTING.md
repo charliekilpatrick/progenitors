@@ -104,7 +104,7 @@ This installs the package in editable mode with dev dependencies (pytest, pytest
 
 ### Code and style
 
-- **Python:** The project uses Python 3.12+. Follow existing style in the codebase (e.g. numpy-style docstrings where used). Running the test suite and linters (if configured) is expected.
+- **Python:** The project supports Python 3.12 to 3.14. Follow existing style in the codebase (e.g. numpy-style docstrings where used). Running the test suite and linters (if configured) is expected.
 - **Documentation:** Docstrings and README/docs should stay consistent with the rest of the repo (see main [README.md](README.md) and [docs/README.md](docs/README.md)).
 - **Tests:** New behavior should be covered by tests under `tests/`. Use pytest markers `@pytest.mark.slow` or `@pytest.mark.remote` for tests that are slow or require network/external services.
 

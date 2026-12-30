@@ -88,8 +88,8 @@ def test_check_bounds_blackbody():
     """check_bounds returns True when theta is outside bounds, False when inside."""
     fit = _get_fitter()
     fit.set_model_type('blackbody')
-    in_bounds = [4.0, 3.7]
-    out_bounds_lum = [1.0, 3.7]
+    in_bounds = [4.0, 5000.0]  # log10(L/Lsun), T in K
+    out_bounds_lum = [-2.0, 5000.0]
     assert fit.check_bounds(in_bounds) is False
     assert fit.check_bounds(out_bounds_lum) is True
 
@@ -99,10 +99,20 @@ def test_check_bounds_rsg():
     fit = _get_fitter()
     fit.set_model_type('rsg')
     theta_in = [0.5, 4.0, 3500.0, 800.0]
-    # tau_V > upper bound (e.g. 15 for sil)
-    theta_out_tau = [20.0, 4.0, 3500.0, 800.0]
+    # tau_V > upper bound (100 for sil, 15 for grp)
+    theta_out_tau = [120.0, 4.0, 3500.0, 800.0]
     assert fit.check_bounds(theta_in) is False
     assert fit.check_bounds(theta_out_tau) is True
+
+
+@pytest.mark.parametrize("name,expected", [
+    ("WFC3_UVIS_F555W", 3.2), ("WFC3_UVIS_F814W", 1.8), ("WFC3_IR_F160W", 0.55)])
+def test_extinction_coefficients(name, expected):
+    """A_filter for E(B-V)=1 and Rv=3.1 is close to standard values."""
+    fit = _get_fitter()
+    bandpass = fit.inst_filt_to_bandpass(name)
+    assert fit.calculate_extinction(3.1, 3.1, bandpass) == pytest.approx(
+        expected, abs=0.15)
 
 
 def test_extinction_law_returns_spectrum():
@@ -122,6 +132,17 @@ def test_extinction_law_ccm89():
     wave = np.linspace(4000, 7000, 50)
     sp = fit.extinction_law(wave, Av=0.5, Rv=3.1)
     assert sp.flux is not None and len(sp.flux) == 50
+
+
+def test_blackbody_covers_filters_at_all_temperatures():
+    """Hot blackbodies overlap red filters and follow the Rayleigh-Jeans law."""
+    fit = _get_fitter()
+    names = ['WFC3_UVIS_F555W', 'JWST_MIRI_F770W']
+    mags = np.array([fit.compute_blackbody_mag(names, 0.0, temp)
+                     for temp in (300.0, 5772.0, 5.0e4, 1.0e5)])
+    assert np.all(np.isfinite(mags))
+    # At fixed luminosity the long-wavelength flux scales as T**-3
+    assert mags[3, 1] - mags[2, 1] == pytest.approx(7.5 * np.log10(2), abs=0.03)
 
 
 def test_create_blackbody():
@@ -170,7 +191,7 @@ def test_log_likelihood_returns_tuple():
     from astropy.table import Table
     fit.phottable = Table({
         'magnitude': [15.0], 'mag_err': [0.1],
-        'filter': ['WFC3_UVIS_F555W'], 'instrument': ['wfc3'],
+        'filter': ['F555W'], 'instrument': ['WFC3_UVIS'],
     })
     try:
         fit.load_models(fit.phottable)
@@ -226,8 +247,10 @@ def test_run_dynesty_smoke():
     fit.set_model_type('blackbody')
     from astropy.table import Table
     fit.phottable = Table({
-        'magnitude': [15.0], 'mag_err': [0.1],
-        'filter': ['WFC3_UVIS_F555W'], 'instrument': ['wfc3'],
+        'mjd': [60000.0], 'magnitude': [15.0], 'mag_err': [0.1],
+        # in the bundled grid, so nothing is computed or written
+        'filter': ['F555W'], 'instrument': ['WFC3_UVIS'],
     })
+    fit.load_extinction(val=(0.0, 3.1))
     fit.load_models(fit.phottable)
     fit.run_dynesty(fit.phottable, nlive=10, bound='single')

@@ -18,40 +18,6 @@ from scipy import integrate, interpolate
 if not hasattr(integrate, "simps"):
     integrate.simps = integrate.simpson
 
-def _compat_interp2d(x, y, z, kind='linear', copy=True, bounds_error=False, fill_value=None):
-    """Minimal SciPy<1.14 interp2d stand-in via RectBivariateSpline."""
-    from scipy.interpolate import RectBivariateSpline
-    kx = ky = {'linear': 1, 'cubic': 3, 'quintic': 5}.get(kind, 1)
-    # z shape is (len(y), len(x)) for classic interp2d
-    z = np.asarray(z, dtype=float)
-    x = np.asarray(x, dtype=float)
-    y = np.asarray(y, dtype=float)
-    # ensure strictly increasing for RectBivariateSpline
-    if x[0] > x[-1]:
-        x = x[::-1]
-        z = z[:, ::-1]
-    if y[0] > y[-1]:
-        y = y[::-1]
-        z = z[::-1, :]
-    spline = RectBivariateSpline(y, x, z, kx=kx, ky=ky)
-
-    def _call(xi, yi, dx=0, dy=0):
-        xi_arr = np.atleast_1d(np.asarray(xi, dtype=float))
-        yi_arr = np.atleast_1d(np.asarray(yi, dtype=float))
-        # classic interp2d: if one is scalar and other array, return 1d
-        out = spline(yi_arr, xi_arr, grid=True)
-        if np.ndim(yi) == 0 and np.ndim(xi) == 1:
-            return out.ravel()
-        if np.ndim(xi) == 0 and np.ndim(yi) == 1:
-            return out.ravel()
-        if np.ndim(xi) == 0 and np.ndim(yi) == 0:
-            return float(np.asarray(out).ravel()[0])
-        return out
-    return _call
-
-if not hasattr(interpolate, 'interp2d') or True:
-    interpolate.interp2d = _compat_interp2d
-
 
 import emcee
 try:
@@ -64,7 +30,6 @@ import os
 import sys
 import math
 import glob
-import pickle
 import astropy
 import progressbar
 import numpy as np
@@ -77,6 +42,9 @@ import extinction
 from . import constants
 from . import utilities
 from . import dust
+from . import bandpasses as bandpass_files
+from . import interp
+from .interp import Interp2d
 from progenitors.settings.sed_analysis import MODEL_FIT_PARAMS
 
 from . import synphot_compat as S
@@ -89,9 +57,6 @@ model_fit_params = dict(MODEL_FIT_PARAMS)
 
 class sed_fitter(object):
     def __init__(self, verbose=True, interpolate=True):
-
-        # Make sure dustmap is initialized
-        utilities.import_dustmap()
 
         self.filename = ''
         self._sed_root = os.path.dirname(os.path.abspath(__file__))
@@ -112,6 +77,7 @@ class sed_fitter(object):
                 'mist': {'suffix': {'cmd': 'M.track.eep.cmd',
                                     'theoretical':'M.track.eep'}},
                 'blackbody':{'interp':'interpolate/blackbody.pkl'},
+                'phoenix': {'input': 'templates/phoenix_m00_g45.fits'},
                 'extinction':{'file':'extinction'}
         }
 
@@ -127,11 +93,8 @@ class sed_fitter(object):
             'bcs': os.path.join(self._sed_root, 'data', 'bcs') + os.sep,
         }
 
-        try:
-            self.pandeia = os.environ['PANDEIA']
-        except:
-            print('WARNING: if using JWST filters, set PANDEIA env variable')
-            self.pandeia = None
+        # Only needed for JWST filters that are not bundled in data/bandpass
+        self.pandeia = os.environ.get('PANDEIA')
 
         for key in self.dirs.keys():
             if not os.path.exists(self.dirs[key]):
@@ -235,6 +198,7 @@ class sed_fitter(object):
             'rsg_sil_10': self.compute_rsg_mag,
             'rsg_grp_10': self.compute_rsg_mag,
             'grams': self.compute_grams_mag,
+            'phoenix': self.compute_phoenix_mag,
         }
 
         self.load_model_functions = {
@@ -249,6 +213,7 @@ class sed_fitter(object):
             'rsg_sil_10': self.load_rsg,
             'rsg_grp_10': self.load_rsg,
             'grams': self.load_grams,
+            'phoenix': self.load_phoenix,
         }
 
         if self.interpolate:
@@ -273,7 +238,7 @@ class sed_fitter(object):
             help='Object name to analyze.  Must have a phot file in input dir')
         parser.add_argument('model', type=str,
             help='Type of model to fit to object '+\
-            '[blackbody|pickles|mist|bpass|rsg|grams]')
+            '[blackbody|pickles|phoenix|mist|bpass|rsg|grams]')
         parser.add_argument('--niter','-n', type=int, default=1,
             help='Number of iterations over which to perform emcee')
         parser.add_argument('--nsteps', type=int, default=500,
@@ -353,9 +318,14 @@ class sed_fitter(object):
             self.bounds['luminosity']=[3.0,7.0]
             self.bounds['temperature']=[2500.35,40000.]
 
-        # All models should have variance parameter
+        if self.model_type=='phoenix':
+            self.bounds['luminosity']=[-3.0,7.0]
+            self.bounds['temperature']=[2500.,7000.]
+
+        # All models should have variance parameter.  Build a new list so the
+        # shared parameter lists are not modified.
         if self.options.use_variance:
-            self.model_fit_params += ['variance']
+            self.model_fit_params = self.model_fit_params + ['variance']
             self.bounds['variance']=[0.0, np.inf]
 
     # For a cumulative distribution function cdf with dimensions N, M
@@ -397,8 +367,8 @@ class sed_fitter(object):
             self.extinction['Rv'] = rv
             self.extinction['pdf'] = pdf
 
-            self.extinction['interpolation'] = interpolate.interp2d(av, rv,
-                pdf, kind='cubic', bounds_error=False)
+            self.extinction['interpolation'] = Interp2d(av, rv,
+                pdf, kind='cubic')
 
             self.extinction['likelihood'] = True
 
@@ -406,6 +376,7 @@ class sed_fitter(object):
             self.extinction_model=False
             self.host_ext=val # Input val must be formatted as (Av,Rv)
             mjd,inst_filt,mag,magerr = self.get_fit_parameters(self.phottable)
+            if val[0]!=0.0: self.load_rv(inst_filt)
             bandpasses = [self.inst_filt_to_bandpass(i) for i in inst_filt]
 
             for i,bp in zip(inst_filt,bandpasses):
@@ -461,7 +432,9 @@ class sed_fitter(object):
 
         elam = 10**(-0.4 * a_wave)
 
-        sp = S.ArraySpectrum(wave, elam, fluxunits='count')
+        # Attenuation factor.  Must be in flam, the unit that .flux returns, or
+        # the values come back multiplied by the photon energy
+        sp = S.ArraySpectrum(wave, elam, fluxunits='flam')
 
         return(sp)
 
@@ -496,6 +469,13 @@ class sed_fitter(object):
         if 'ra' in table.meta.keys() and 'dec' in table.meta.keys():
             self.coord = utilities.parse_coord(table.meta['ra'],
                 table.meta['dec'])
+
+        # Milky Way reddening: use the value in the file if there is one (e.g.,
+        # 0 for the Sun), otherwise look it up in the SFD map
+        if 'mw_ebv' in table.meta.keys():
+            self.mw_ebv = float(table.meta['mw_ebv'])
+        elif self.coord is not None:
+            utilities.import_dustmap()
             sfd = utilities.get_sfd()
             self.mw_ebv = sfd(self.coord)
 
@@ -570,6 +550,14 @@ class sed_fitter(object):
             if self.options.bolometric_correction not in inst_filts:
                 inst_filts.append(self.options.bolometric_correction)
 
+        # The coefficients are not used if there is no extinction to apply
+        if self.mw_ebv!=0.0 or self.phottable.meta.get('host_ebv')!=0.0:
+            self.load_rv(inst_filts)
+
+        return(self.phottable)
+
+    # Extinction coefficients as a function of Rv for each filter
+    def load_rv(self, inst_filts):
         for inst_filt in inst_filts:
             if inst_filt in self.rv.keys(): continue
 
@@ -584,8 +572,6 @@ class sed_fitter(object):
             self.rv[inst_filt] = R_func
 
             print(f'Got R_filter for {inst_filt}')
-
-        return(self.phottable)
 
     # If we are using interpolated magnitudes, calculate an array of blackbody
     # magnitudes within the bounds on temperature and luminosity
@@ -612,7 +598,7 @@ class sed_fitter(object):
         # Unpickle model mag function if it already exists
         bbfile = self.dirs['data']+self.files['blackbody']['interp']
         if os.path.exists(bbfile):
-            models = pickle.load(open(bbfile, 'rb'))
+            models = interp.load_models(bbfile)
             # Remove inst_filt pairs that we don't need to calculate
             for key in models.keys():
                 if key in inst_filt:
@@ -642,11 +628,11 @@ class sed_fitter(object):
         bar.finish()
 
         for val in inst_filt:
-            models[val] = interpolate.interp2d(Lval, logTval, mags[val],
-                kind='cubic', bounds_error=True)
+            models[val] = Interp2d(Lval, logTval, mags[val],
+                kind='cubic')
 
         # Save models back to pickle file
-        pickle.dump(models, open(bbfile, 'wb'))
+        interp.save_models(models, bbfile)
 
         return(models)
 
@@ -726,7 +712,7 @@ class sed_fitter(object):
 
             pfile = self.dirs['data']+self.files['pickles']['interp']
             if os.path.exists(pfile):
-                models = pickle.load(open(pfile, 'rb'))
+                models = interp.load_models(pfile)
                 # Remove inst_filt pairs that we don't need to calculate
                 for key in models.keys():
                     if key in inst_filt:
@@ -765,9 +751,50 @@ class sed_fitter(object):
                     TT, list(mags[val].ravel()), kx=2,ky=2)
 
             # Save models back to pickle file
-            pickle.dump(models, open(pfile, 'wb'))
+            interp.save_models(models, pfile)
 
             return(models)
+
+    def load_phoenix(self, phottable, **kwargs):
+        """
+        Magnitudes of PHOENIX templates versus temperature.
+
+        The bundled grid has dwarf gravity (log g = 4.5) and solar metallicity,
+        and each template is normalized by its bolometric flux. Magnitudes are
+        absolute AB for 1 Lsun; luminosity is then a simple offset.
+        """
+        with fits.open(self.dirs['data']+self.files['phoenix']['input']) as hdu:
+            flux = np.asarray(hdu[0].data, dtype=float)
+            temp = np.asarray(hdu['TEMPERATURE'].data, dtype=float)
+            wave = np.asarray(hdu['WAVELENGTH'].data, dtype=float)
+
+        # Flux of 1 Lsun at 10 pc in erg/s/cm2
+        flux = flux * constants.SOLAR_FLUX_10PC
+
+        inst_filt = list(np.unique([self.get_inst_filt(r) for r in phottable]))
+        mags = np.zeros((len(temp), len(inst_filt)))
+        for i,val in enumerate(inst_filt):
+            path = bandpass_files.find_bandpass_file(val,
+                bpdir=self.dirs['bandpass'])
+            if path is None:
+                raise Exception(f'ERROR: no filter curve for {val}')
+            mags[:,i] = bandpass_files.ab_magnitudes(wave, flux,
+                *bandpass_files.read_bandpass(path))
+
+        # Filters the templates do not cover stay NaN, which the likelihood skips
+        good = np.all(np.isfinite(mags), axis=0)
+        for val in np.array(inst_filt)[~good]:
+            print(f'WARNING: {val} is outside of the PHOENIX wavelength range')
+        spline = interpolate.CubicSpline(np.log10(temp),
+            np.where(good, mags, 0.0))
+        offset = np.where(good, 0.0, np.nan)
+
+        return({'index': {val: i for i,val in enumerate(inst_filt)},
+            'mag': lambda logT: spline(logT) + offset})
+
+    def compute_phoenix_mag(self, inst_filt, lum, temp, *args):
+        mags = self.models['mag'](np.log10(temp)) - 2.5 * lum
+        return(mags[[self.models['index'][val] for val in inst_filt]])
 
     def load_rsg(self, phottable, **kwargs):
 
@@ -810,7 +837,7 @@ class sed_fitter(object):
             pfile = os.path.join(self.dirs['data'], self.files[self.model_type]['interp'])
             models = {}
             if os.path.exists(pfile):
-                models = pickle.load(open(pfile, 'rb'))
+                models = interp.load_models(pfile)
                 # Remove inst_filt pairs that we don't need to calculate
                 for key in models.keys():
                     if key in inst_filt:
@@ -853,7 +880,7 @@ class sed_fitter(object):
                     mags[val], method='linear', bounds_error=True)
 
             # Save models back to pickle file
-            pickle.dump(models, open(pfile, 'wb'))
+            interp.save_models(models, pfile)
 
             return(models)
 
@@ -891,79 +918,45 @@ class sed_fitter(object):
             
         return(bp)
 
-    def inst_filt_to_bandpass(self, inst_filt, bpdir='data/bandpass/'):
+    def inst_filt_to_bandpass(self, inst_filt, bpdir=None):
+        """
+        Bandpass for an INSTRUMENT_FILTER name.
+
+        Uses the curves bundled in data/bandpass. HST and JWST filters that are
+        not bundled fall back to stsynphot and Pandeia, respectively.
+        """
         inst = inst_filt.lower()
         filt = inst_filt.split('_')[-1].lower()
 
+        path = bandpass_files.find_bandpass_file(inst_filt,
+            bpdir=bpdir or self.dirs['bandpass'])
+        if path:
+            wave, trans = bandpass_files.read_bandpass(path)
+            return(S.ArrayBandpass(wave, trans, name=filt,
+                waveunits='Angstrom'))
+
         bp = None
         if 'wfc3' in inst and 'uvis' in inst:
-            if 'uvis2' in inst:
-                bp=S.ObsBandpass('wfc3,uvis2,'+filt)
-            # Default to UVIS1
-            else:
-                bp=S.ObsBandpass('wfc3,uvis1,'+filt)
+            chip = 'uvis2' if 'uvis2' in inst else 'uvis1'
+            bp=S.ObsBandpass(f'wfc3,{chip},{filt}')
         elif 'wfc3' in inst and 'ir' in inst:
             bp=S.ObsBandpass('wfc3,ir,'+filt)
         elif 'acs' in inst and 'wfc' in inst:
-            if 'wfc2' in inst:
-                bp=S.ObsBandpass('acs,wfc2,'+filt)
-            # Default to WFC1
-            else:
-                bp=S.ObsBandpass('acs,wfc1,'+filt)
+            chip = 'wfc2' if 'wfc2' in inst else 'wfc1'
+            bp=S.ObsBandpass(f'acs,{chip},{filt}')
         elif 'acs' in inst and 'hrc' in inst:
             bp=S.ObsBandpass('acs,hrc,'+filt)
         elif 'acs' in inst and 'sbc' in inst:
             bp=S.ObsBandpass('acs,sbc,'+filt)
         elif 'wfpc2' in inst:
             bp=S.ObsBandpass('wfpc2,'+filt)
-        elif 'jwst' in inst:
-            if 'nircam' in inst:
-                bp=self.get_jwst_filters('jwst,nircam,'+filt)
-            elif 'miri' in inst:
-                bp=self.get_jwst_filters('jwst,miri,'+filt)
-            else:
-                raise Exception(f'ERROR: unrecognized JWST instrument: {inst}')
-        else:
-            # Load from bandpass directory
-            if ('spitzer' in inst and 'irac' in inst):
-                filename = 'SPITZER.IRAC.'+filt.upper()+'.dat'
-            elif ('ps1' in inst and 'gpc1' in inst):
-                filename = 'PS1.GPC1.'+filt.lower()+'.dat'
-            elif ('lsst' in inst):
-                filename = 'LSST.'+filt.lower()+'.dat'
-            elif ('lcogt' in inst):
-                filename = 'LCOGT.'+filt.lower()+'.dat'
-            elif ('swift' in inst):
-                filename = 'SWIFT.'+filt.lower()+'.dat'
-            elif ('swope' in inst):
-                filename = 'SWOPE.'+filt.lower()+'.dat'
-            elif ('atlas' in inst):
-                filename = 'ATLAS.'+filt.lower()+'.dat'
-            elif ('asassn' in inst):
-                filename = 'ASASSN.'+filt.lower()+'.dat'
-            elif ('decam' in inst):
-                filename = 'DECAM.'+filt.lower()+'.dat'
-            elif ('gemini' in inst and 'niri' in inst):
-                filename = 'GEMINI.NIRI.'+filt.upper()+'.dat'
-            elif ('mayall' in inst and 'newfirm' in inst):
-                filename = 'MAYALL.NEWFIRM.'+filt.upper()+'.dat'
-            elif ('vista' in inst and 'vircam' in inst):
-                filename = 'VISTA.VIRCAM.'+filt.upper()+'.dat'
-            else:
-                raise Exception(f'ERROR {inst} not recognized!')
+        elif 'jwst' in inst and self.pandeia:
+            for name in ('nircam', 'miri'):
+                if name in inst:
+                    bp=self.get_jwst_filters(f'jwst,{name},{filt}')
 
-            file = bpdir + filename
-            if not os.path.exists(file):
-                raise Exception(f'WARNING: filter for {inst_filt} does not exist!')
-
-            wave, trans = np.loadtxt(file, unpack=True)
-
-            # Wavelength is given in microns instead of angstroms
-            if 'niri' in inst:
-                wave = wave * 1.0e4
-
-            bp = S.ArrayBandpass(wave, trans, name=filt.lower(),
-                waveunits='Angstrom')
+        if bp is None:
+            raise Exception(f'ERROR: no filter curve for {inst_filt}')
 
         return(bp)
 
@@ -1478,6 +1471,7 @@ class sed_fitter(object):
         elif self.model_type=='mist': guess = np.array([1.0e7, 30.0])
         elif self.model_type=='blackbody': guess = np.array([5.0, 700.])
         elif self.model_type=='pickles': guess = np.array([5.077, 6353.])
+        elif self.model_type=='phoenix': guess = np.array([1.0, 5000.])
         elif self.model_type=='bpass': guess = np.array([19.0, 0.1, 0.6])
         elif 'rsg' in self.model_type:
             if self.options.notau:
@@ -1496,9 +1490,20 @@ class sed_fitter(object):
 
         return(guess)
 
-    def get_init_pos(self, guess, ndim, nwalkers, sigma=1, method='random'):
+    def get_init_pos(self, guess, ndim, nwalkers, sigma=1, method='random',
+        rng=None):
 
-        init_pos = [guess * np.random.lognormal(1.0, sigma, ndim)
+        if rng is None: rng = np.random
+
+        # Phoenix luminosities can be zero or negative in log space, so scatter
+        # log luminosity additively and the other parameters by a factor
+        if self.model_type=='phoenix':
+            init_pos = guess * rng.lognormal(0.0, 0.1*sigma, (nwalkers, ndim))
+            lidx = self.model_fit_params.index('luminosity')
+            init_pos[:,lidx] = guess[lidx] + rng.normal(0.0, 0.5*sigma, nwalkers)
+            return(init_pos)
+
+        init_pos = [guess * rng.lognormal(1.0, sigma, ndim)
             for i in range(nwalkers)]
 
         return(init_pos)
@@ -1715,8 +1720,31 @@ class sed_fitter(object):
                 f.write(f'{val} \n')
 
     def run_emcee(self, phottable, sigma=1.0, nsteps=5000, nwalkers=100,
-        guess_type='params'):
+        guess_type='params', seed=None):
+        """
+        Sample the model parameters with emcee and report the best fit.
 
+        Parameters
+        ----------
+        phottable : Table
+            Photometry to fit, as returned by import_phottable.
+        sigma : float
+            Spread of the initial walker positions.
+        nsteps, nwalkers : int
+            Length of the chain and number of walkers.
+        guess_type : str
+            Passed to get_guess.
+        seed : int, optional
+            Seed for the initial positions and the sampler, so that a run can be
+            repeated exactly.
+
+        Returns
+        -------
+        sample, prob : ndarray
+            Flattened chain, shape (nsteps * nwalkers, ndim), and its log
+            probabilities, including any steps already on the backend.
+        """
+        rng = np.random if seed is None else np.random.RandomState(seed)
         model_type = self.model_type
 
         # Indicate start of mcmc iteration
@@ -1776,15 +1804,19 @@ class sed_fitter(object):
                     backend.iteration)
             init_pos = backend.get_last_sample()
         else:
-            init_pos = self.get_init_pos(guess, ndim, nwalkers, sigma=sigma)
+            init_pos = self.get_init_pos(guess, ndim, nwalkers, sigma=sigma,
+                rng=rng)
 
         # Construct emcee sampler with parameters derived above
         sampler = emcee.EnsembleSampler(nwalkers, ndim, self.log_likelihood,
             args=(inst_filt, mag, magerr), backend=backend,
             blobs_dtype=(float, float))
 
+        if seed is not None:
+            sampler.random_state = rng.get_state()
+
         # Run MCMC step - slow
-        sampler.run_mcmc(init_pos, nsteps, progress=True)
+        sampler.run_mcmc(init_pos, nsteps, progress=self.verbose)
 
         # Read current model probabilities, samples, and blobs from backend
         reader = self.load_backend(self.model_type, self.phottable)
@@ -1800,6 +1832,8 @@ class sed_fitter(object):
 
         self._report_sampler_results(sample, prob, blob, ndim, inst_filt,
             mag, magerr, mjd)
+
+        return(sample, prob)
 
     def _report_sampler_results(self, sample, prob, blob, ndim, inst_filt,
         mag, magerr, mjd):
@@ -2044,10 +2078,11 @@ class sed_fitter(object):
         for i,val in enumerate(inst_filt):
             if self.extinction_model:
                 model_mag[i] += self.extinction['function'][val](Rv, Av)
-            elif self.host_ext:
+            elif self.host_ext and Av!=0.0:
                 model_mag[i] += self.rv[val](Rv) * Av/Rv
 
-            model_mag[i] += self.rv[val](3.1) * self.mw_ebv
+            if self.mw_ebv!=0.0:
+                model_mag[i] += self.rv[val](3.1) * self.mw_ebv
 
         # Output model magnitudes and extinction values as blobs
         return(model_mag, Av, Rv)
@@ -2099,10 +2134,8 @@ class sed_fitter(object):
             chi_scale = 1.0
 
         if self.options.use_variance:
-            chi2 = 0.0
-            for i in np.arange(len(mag)):
-                chi2 += 0.5 * ((mag[i]-model_mag[i])**2 / (magerr[i]**2 + theta[-1]**2))
-                chi2 += 0.5 * np.log(2*np.pi * (magerr[i]**2 + theta[-1]**2))
+            var = magerr**2 + theta[-1]**2
+            chi2 = 0.5 * np.sum((mag-model_mag)**2 / var + np.log(2*np.pi*var))
         else:
             chi2 = 0.5 * np.sum((mag-model_mag)**2 / magerr**2)
 
@@ -2176,8 +2209,8 @@ class sed_fitter(object):
         # back an extinction value
         for key in extinction_grid.keys():
             if self.verbose: print('Running interpolation for',key)
-            self.extinction['function'][key] = interpolate.interp2d(Rv, Av,
-                extinction_grid[key], kind='cubic', bounds_error=False)
+            self.extinction['function'][key] = Interp2d(Rv, Av,
+                extinction_grid[key], kind='cubic')
 
     def print_model_results(self, inst_filt, model, mag, magerr, theta, blobs,
          mjd, outtype=''):

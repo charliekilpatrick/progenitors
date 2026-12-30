@@ -33,7 +33,9 @@ def plot_lum_contour(im_c, llo, lhi, lev_c=None, outpath=None):
     fig, ax = plt.subplots(1, 1, figsize=(6, 5))
     Llo, Lhi = np.meshgrid(llo, lhi, indexing="ij")
     if lev_c is not None:
-        ax.contour(Lhi, Llo, im_c, levels=np.sort(lev_c)[::-1], colors=["yellow", "orange", "red"], linewidths=1.5)
+        # matplotlib needs increasing levels; the highest one is yellow
+        colors = ["yellow", "orange", "red"][:len(lev_c)][::-1]
+        ax.contour(Lhi, Llo, im_c, levels=np.sort(lev_c), colors=colors, linewidths=1.5)
     ax.contourf(Lhi, Llo, im_c, levels=20, cmap="viridis_r", alpha=0.7)
     ax.set_xlabel(r"$\log(L_{\rm hi}/L_\odot)$")
     ax.set_ylabel(r"$\log(L_{\rm lo}/L_\odot)$")

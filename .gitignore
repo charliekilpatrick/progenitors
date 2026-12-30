@@ -24,3 +24,5 @@ sed/data/bpass/z*
 sed/data/mist/
 sed/data/backends/
 analysis/
+# Figures written by the davies18 plotting functions and tests
+progenitors/davies18/figs/

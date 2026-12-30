@@ -9,45 +9,13 @@ from astropy.io import ascii
 import numpy as np
 from scipy import interpolate
 
-def _compat_interp2d(x, y, z, kind='linear', copy=True, bounds_error=False, fill_value=None):
-    """Minimal SciPy<1.14 interp2d stand-in via RectBivariateSpline."""
-    from scipy.interpolate import RectBivariateSpline
-    kx = ky = {'linear': 1, 'cubic': 3, 'quintic': 5}.get(kind, 1)
-    # z shape is (len(y), len(x)) for classic interp2d
-    z = np.asarray(z, dtype=float)
-    x = np.asarray(x, dtype=float)
-    y = np.asarray(y, dtype=float)
-    # ensure strictly increasing for RectBivariateSpline
-    if x[0] > x[-1]:
-        x = x[::-1]
-        z = z[:, ::-1]
-    if y[0] > y[-1]:
-        y = y[::-1]
-        z = z[::-1, :]
-    spline = RectBivariateSpline(y, x, z, kx=kx, ky=ky)
-
-    def _call(xi, yi, dx=0, dy=0):
-        xi_arr = np.atleast_1d(np.asarray(xi, dtype=float))
-        yi_arr = np.atleast_1d(np.asarray(yi, dtype=float))
-        # classic interp2d: if one is scalar and other array, return 1d
-        out = spline(yi_arr, xi_arr, grid=True)
-        if np.ndim(yi) == 0 and np.ndim(xi) == 1:
-            return out.ravel()
-        if np.ndim(xi) == 0 and np.ndim(yi) == 1:
-            return out.ravel()
-        if np.ndim(xi) == 0 and np.ndim(yi) == 0:
-            return float(np.asarray(out).ravel()[0])
-        return out
-    return _call
-
-if not hasattr(interpolate, 'interp2d') or True:
-    interpolate.interp2d = _compat_interp2d
-
 try:
     from scipy.integrate import simps
 except ImportError:
     from scipy.integrate import simpson as simps
 from . import synphot_compat as S
+from .bandpasses import BANDPASS_DIR, read_bandpass
+from .interp import Interp2d
 import os
 import sys
 import pickle
@@ -91,20 +59,16 @@ def rebin(a, newshape):
     return newarray
 
 wavelength = rebin(wavelength, 7748)
-rsg_10 = interpolate.interp2d(wavelength, temp, data10)
-#rsg_05 = interpolate.interp2d(wavelength, temp[:data05.shape[0]], data05)
-#rsg_0_5 = interpolate.interp2d(wavelength, temp[:data0_5.shape[0]], data0_5)
-#rsg_00 = interpolate.interp2d(wavelength, temp[:data00.shape[0]], data00)
+rsg_10 = Interp2d(wavelength, temp, data10)
+#rsg_05 = Interp2d(wavelength, temp[:data05.shape[0]], data05)
+#rsg_0_5 = Interp2d(wavelength, temp[:data0_5.shape[0]], data0_5)
+#rsg_00 = Interp2d(wavelength, temp[:data00.shape[0]], data00)
 
 # kappa_V, the opacity in V-band calculated from dust01_trans.dat
-bp = S.ObsBandpass('johnson,V')
-_bp_wave = np.asarray(bp.waveset.value if hasattr(bp.waveset, 'value') else bp.waveset, dtype=float)
-_bp_thru = np.asarray(bp(_bp_wave), dtype=float)
-_mask = np.isfinite(_bp_thru) & (_bp_thru > 0) & np.isfinite(_bp_wave)
-_bp_wave, _bp_thru = _bp_wave[_mask], _bp_thru[_mask]
+_bp_wave, _bp_thru = read_bandpass(os.path.join(BANDPASS_DIR, 'JOHNSON.V.dat'))
 _kappa_on_bp = np.interp(_bp_wave, wavelength, kappa, left=0.0, right=0.0)
-kappa_V = float(np.trapz(_kappa_on_bp * _bp_thru, _bp_wave) /
-                np.trapz(_bp_thru, _bp_wave))
+kappa_V = float(np.trapezoid(_kappa_on_bp * _bp_thru, _bp_wave) /
+                np.trapezoid(_bp_thru, _bp_wave))
 
 # Normalize kappa for calculation below so we can derive correct luminosity
 kappa = kappa/np.max(kappa)
@@ -311,7 +275,8 @@ def get_new_rsg(p, rsg_model='2', dust_model='sil'):
     tdust = p[3]
 
     file = os.path.join(_sed_root, 'data', 'interpolate', f'rsg_{dust_model}_s{rsg_model}_fullgrid.pkl')
-    models = pickle.load(open(file, 'rb'))
+    with open(file, 'rb') as f:
+        models = pickle.load(f)
 
     wavelengths = np.linspace(2000, 100000, 5000)
     flux = models((wavelengths, tau, lum, teff, tdust))

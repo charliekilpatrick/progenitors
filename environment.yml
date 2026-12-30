@@ -8,7 +8,7 @@ channels:
   - conda-forge
   - defaults
 dependencies:
-  - python=3.12
+  - python=3.14
   - astropy>=5
   - numpy
   - requests
@@ -16,6 +16,15 @@ dependencies:
   - astroquery
   - dustmaps
   - synphot>=1.6
+  - zstandard>=0.22
+  # SED fitting and plotting
+  - emcee
+  - dynesty
+  - extinction
+  - h5py
+  - progressbar2
+  - matplotlib
+  - corner
   - pip
   - pip:
     - google-api-python-client

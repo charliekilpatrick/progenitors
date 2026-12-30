@@ -172,24 +172,35 @@ def ArraySpectrum(wave, flux, waveunits='angstrom', fluxunits='flam', name=''):
     return _SpectrumWrapper(sp, name=name)
 
 
-def BlackBody(temp):
+def BlackBody(temp, wave=None):
     """
     Blackbody spectrum at given temperature (synphot backend).
 
     Returns wrapper; use .convert('fnu') then scale.
 
+    synphot's default BlackBodyNorm1D waveset shrinks with temperature and
+    can miss JWST/HST bandpasses (e.g. T=1e5 K stops near 0.32 um). Sample
+    a fixed grid covering UV through MIRI so Observation always overlaps.
+
     Parameters
     ----------
     temp : float
         Temperature in Kelvin.
+    wave : array-like, optional
+        Wavelength grid in Angstrom. Default: 1 A to 30 um.
 
     Returns
     -------
     _SpectrumWrapper
         Normalized blackbody with .wave, .flux.
     """
+    if wave is None:
+        wave = np.geomspace(1.0, 3.0e5, 10000)
+    wave = np.asarray(wave, dtype=float)
     sp = SourceSpectrum(BlackBodyNorm1D, temperature=temp)
-    return _SpectrumWrapper(sp, name='')
+    flux = sp(wave * u.AA)
+    return _SpectrumWrapper(SourceSpectrum(Empirical1D, points=wave * u.AA,
+        lookup_table=flux), name='')
 
 
 def _unwrap_spectrum(sp):

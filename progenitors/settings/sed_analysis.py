@@ -11,6 +11,7 @@ MODEL_FIT_PARAMS = {
     "mist_terminal": ["mass"],
     "blackbody": ["luminosity", "temperature"],
     "pickles": ["luminosity", "temperature"],
+    "phoenix": ["luminosity", "temperature"],
     "rsg": ["tau_V", "luminosity", "temperature", "dust_temp"],
     "rsg_sil_2": ["tau_V", "luminosity", "temperature", "dust_temp"],
     "rsg_grp_2": ["tau_V", "luminosity", "temperature", "dust_temp"],
