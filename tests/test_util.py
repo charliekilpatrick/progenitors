@@ -14,6 +14,8 @@ for key in ("PROGENITORS_SHEET", "PROGENITORS_SHEET_TEST", "TNS_API_KEY", "TNS_B
             "GMAIL_PASSWORD", "MY_EMAIL"):
     os.environ.setdefault(key, "test-dummy")
 
+from progenitors import util  # noqa: E402
+
 
 def test_is_number():
     from progenitors.util import is_number
@@ -1135,3 +1137,38 @@ def test_get_productlist_keeps_separate_jwst_visits(monkeypatch):
     out = util.get_productlist(SkyCoord(10.0, 10.0, unit="deg"), 2 * u.arcmin,
                                obstype="JWST", insts=["MIRI", "NIRCAM"])
     assert sorted(out["productFilename"]) == sorted(names)
+
+
+class _NedResponse:
+    def __init__(self, status_code, text=""):
+        self.status_code = status_code
+        self.text = text
+
+
+_NED_PAGE = (
+    "<table><tr><td>summary</td></tr></table>"
+    "<table><tr><th>(m-M)</th><th>err(m-M)</th></tr>"
+    "<tr><td>30.0</td><td>0.1</td></tr></table>"
+)
+
+
+def _ned_distance(monkeypatch, responses):
+    replies = iter(responses)
+    monkeypatch.setattr(util.requests, "get", lambda *a, **k: next(replies))
+    monkeypatch.setattr(util.time, "sleep", lambda seconds: None)
+    table = Table({"Name": ["1999gi"], "Host": ["NGC3184"]})
+    return util.get_host_distance(table[0], table=table)
+
+
+def test_ned_distance_recovers_from_a_temporary_503(monkeypatch):
+    out = _ned_distance(
+        monkeypatch, [_NedResponse(503), _NedResponse(200, _NED_PAGE)]
+    )
+    assert len(out["table"]) == 1
+
+
+def test_ned_distance_outage_is_retried_next_run(monkeypatch):
+    out = _ned_distance(
+        monkeypatch, [_NedResponse(503)] * util.NED_DISTANCE_TRIES
+    )
+    assert out["error"] in util._RETRYABLE_META_ERRORS

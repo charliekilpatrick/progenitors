@@ -14,6 +14,7 @@ dependencies:
   - requests
   - pandas
   - lxml
+  - tqdm
   - astroquery
   - dustmaps
   - synphot>=1.6

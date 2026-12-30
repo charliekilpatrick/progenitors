@@ -1942,6 +1942,9 @@ def get_ads_data(row, table=None):
 
     return(return_val)
 
+NED_DISTANCE_TRIES = 4
+NED_DISTANCE_WAIT = 3.0  # seconds between tries
+
 def get_host_distance(row, table=None):
 
     name = check_dict(table.meta, [row['Name'],'ned','name'])
@@ -1958,10 +1961,22 @@ def get_host_distance(row, table=None):
     name_fmt = name.strip().replace(' ','+')
     url = url.format(name_fmt)
 
-    try:
-        r = requests.get(url, timeout=60)
-    except requests.exceptions.RequestException:
-        logger.warning("ned distance connection error: %s", row['Name'])
+    # NED often answers 503 for a few seconds. Try again, and if it still fails
+    # record a retryable error: an empty table would be cached for good and
+    # leave the object with its redshift distance.
+    for attempt in range(NED_DISTANCE_TRIES):
+        if attempt > 0:
+            time.sleep(NED_DISTANCE_WAIT)
+        try:
+            r = requests.get(url, timeout=60)
+        except requests.exceptions.RequestException:
+            logger.warning("ned distance connection error: %s", row['Name'])
+            return({'error': 'timeout data'})
+        if r.status_code != 429 and r.status_code < 500:
+            break
+    else:
+        logger.warning("ned distance: HTTP %s for %s, will retry next run",
+                       r.status_code, row['Name'])
         return({'error': 'timeout data'})
 
     if r.status_code==200:
