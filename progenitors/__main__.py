@@ -10,7 +10,8 @@ from ._version import __version__
 from .pipeline import main as pipeline_main
 from . import options
 from .pipeline_logging import setup_pipeline_logging
-from .env_config import validate_env
+from .env_config import validate_env, validate_metadata_dir
+from .util import params
 from .settings.pipeline import DEFAULT_METADATA, DEFAULT_FEATURES
 
 
@@ -39,6 +40,7 @@ def main():
     if 'ads' in metadata:
         features.append('ads')
     validate_env(features)
+    validate_metadata_dir(params["metadata"])
 
     command = ' '.join(sys.argv)
     pipeline_main(

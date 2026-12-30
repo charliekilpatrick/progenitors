@@ -19,6 +19,10 @@ export PROGENITORS_SHEET="your-google-sheet-id"
 # Reads of a link-shared sheet do not use this key.
 export PROGENITORS_SERVICE_ACCOUNT_JSON="/path/to/service-account.json"
 
+# ----- Metadata cache (required in a git clone) -----
+# progenitors/metadata in the repository links to the maintainer's data disk.
+export PROGENITORS_METADATA_DIR="$HOME/progenitors_metadata"
+
 # ----- YSE-PZ (required for pipeline) -----
 export YSE_USER="your-yse-username"
 export YSE_PASSWORD="your-yse-password"

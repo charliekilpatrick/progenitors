@@ -1,34 +1,18 @@
-# Conda environment for progenitors
-# Create: conda env create -f environment.yml
-# Activate: conda activate progenitors
-# Update: conda env update -f environment.yml --prune
+# Conda environment for progenitors. Run from the repository root:
+#   conda env create -f environment.yml
+#   conda activate progenitors
+#
+# Conda supplies Python; the packages come from pyproject.toml through pip, so
+# there is one dependency list. This installs the repository in editable mode
+# with the test and docs tools.
+# After pulling changes: pip install -e ".[dev]"
 
 name: progenitors
 channels:
   - conda-forge
-  - defaults
+  - nodefaults
 dependencies:
   - python=3.14
-  - astropy>=5
-  - numpy
-  - requests
-  - pandas
-  - lxml
-  - tqdm
-  - astroquery
-  - dustmaps
-  - synphot>=1.6
-  - zstandard>=0.22
-  # SED fitting and plotting
-  - emcee
-  - dynesty
-  - extinction
-  - h5py
-  - progressbar2
-  - matplotlib
-  - corner
   - pip
   - pip:
-    - google-api-python-client
-    - google-auth
-    - google-auth-httplib2
+    - -e .[dev]

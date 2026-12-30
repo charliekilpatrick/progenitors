@@ -1,6 +1,7 @@
 .venv/
 .coverage
 dist/
+build/
 
 # Python bytecode
 __pycache__/

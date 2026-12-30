@@ -8,7 +8,7 @@ sphinx-build -b html docs docs/_build
 # open docs/_build/index.html
 ```
 
-To include API docs for `progenitors.sed.analysis` and `progenitors.sed.dust`, install optional deps so those modules import: `pip install -e ".[sed_fit]"` (emcee, dynesty). Dust module also needs scipy and data files in `progenitors/sed/data/dust/`.
+The API docs for `progenitors.sed` import those modules; their dependencies are part of the standard install.
 
 Or from inside `docs/`:
 

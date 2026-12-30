@@ -41,11 +41,9 @@ If the repository has issue templates, choose the one that best fits (e.g. Bug r
 | Purpose | Contact |
 |--------|---------|
 | **Maintainer** | **Charlie Kilpatrick** — ckilpatrick@northwestern.edu |
-| **Bug reports & features** | Prefer [GitHub Issues](https://github.com/YOUR_ORG/progenitors/issues) so others can benefit and track progress. |
+| **Bug reports & features** | Prefer [GitHub Issues](https://github.com/charliekilpatrick/progenitors/issues) so others can benefit and track progress. |
 | **Sensitive or private questions** | Email the maintainer directly. |
 | **Security concerns** | Contact the maintainer by email; do not open a public issue. |
-
-Replace `YOUR_ORG/progenitors` with the actual GitHub org/repo URL if different.
 
 ---
 
@@ -56,7 +54,7 @@ Replace `YOUR_ORG/progenitors` with the actual GitHub org/repo URL if different.
 1. **Fork the repository** on GitHub and clone your fork locally.
 2. **Add the upstream remote** (optional but recommended):
    ```bash
-   git remote add upstream https://github.com/YOUR_ORG/progenitors.git
+   git remote add upstream https://github.com/charliekilpatrick/progenitors.git
    ```
 3. **Create a branch** for your work (branch from `main` or the default branch):
    ```bash
@@ -71,7 +69,7 @@ From the **repository root**:
 pip install -e ".[dev]"
 ```
 
-This installs the package in editable mode with dev dependencies (pytest, pytest-cov, Sphinx). Optional extras: `[sed]`, `[sed_hst]`, `[sed_fit]` as needed.
+This installs the package in editable mode with the test and docs tools. For conda and uv, see [Installation](README.md#installation). Add new dependencies to `pyproject.toml` only; `environment.yml` installs from it.
 
 **Verify:** `progenitors --help` and `pytest tests/ -v`
 
@@ -114,10 +112,10 @@ This installs the package in editable mode with dev dependencies (pytest, pytest
 
 | I want to…           | Do this |
 |----------------------|--------|
-| Report a bug         | Open a [GitHub Issue](https://github.com/YOUR_ORG/progenitors/issues) with steps to reproduce and environment details. |
+| Report a bug         | Open a [GitHub Issue](https://github.com/charliekilpatrick/progenitors/issues) with steps to reproduce and environment details. |
 | Suggest a feature    | Open an issue or discussion describing the use case and (if applicable) proposed API. |
 | Ask a question       | Open a Discussion or email the maintainer for private/sensitive topics. |
 | Contribute code/docs | Fork, branch, develop, run tests, open a PR; see above for details. |
 | Contact maintainer   | Charlie Kilpatrick — ckilpatrick@northwestern.edu |
 
-Replace `YOUR_ORG/progenitors` in links with the actual repository URL.
+Replace `charliekilpatrick/progenitors` in links with the actual repository URL.

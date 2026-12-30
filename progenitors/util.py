@@ -66,6 +66,23 @@ from .sfd_dust import import_dustmap, get_sfd
 
 round_to_n = round_to_decimal_places
 
+
+def default_metadata_dir(root=basedir):
+    """
+    Metadata cache used when ``PROGENITORS_METADATA_DIR`` is not set.
+
+    A source checkout uses ``progenitors/metadata``. A regular install has no
+    such directory and uses a per-user one, because site-packages may be
+    read-only and is erased by a reinstall.
+    """
+    local = os.path.join(root, "progenitors", "metadata")
+    if os.path.lexists(local) or os.path.exists(os.path.join(root, "pyproject.toml")):
+        return local
+    data_home = os.environ.get("XDG_DATA_HOME") or os.path.join(
+        os.path.expanduser("~"), ".local", "share")
+    return os.path.join(data_home, "progenitors", "metadata")
+
+
 params = {
     "SHEET": os.environ.get("PROGENITORS_SHEET", ""),
     "SHEET_TEST": os.environ.get("PROGENITORS_SHEET_TEST", ""),
@@ -79,10 +96,7 @@ params = {
         "user": os.environ.get("YSE_USER", ""),
         "password": os.environ.get("YSE_PASSWORD", ""),
     },
-    "metadata": os.environ.get(
-        "PROGENITORS_METADATA_DIR",
-        os.path.join(basedir, "progenitors", "metadata"),
-    ),
+    "metadata": os.environ.get("PROGENITORS_METADATA_DIR") or default_metadata_dir(),
     "extinction": os.path.join(basedir, "progenitors", "extinction"),
 }
 

@@ -62,6 +62,17 @@ def _compute_version() -> str:
 
     pkg_dir = os.path.dirname(os.path.abspath(__file__))
     repo_root = os.path.dirname(pkg_dir)
+
+    # An unpacked source distribution has no git history; its PKG-INFO has the
+    # version it was built with.
+    try:
+        with open(os.path.join(repo_root, "PKG-INFO"), encoding="utf-8") as f:
+            m = re.search(r"^Version: (\S+)", f.read(), re.M)
+        if m:
+            return m.group(1)
+    except OSError:
+        pass
+
     try:
         proc = subprocess.run(
             ["git", "describe", "--tags", "--dirty", "--always"],
