@@ -1,0 +1,220 @@
+# %ECSV 1.0
+# ---
+# datatype:
+# - {name: MJD, datatype: string}
+# - {name: Instrument, datatype: string}
+# - {name: Filter, datatype: string}
+# - {name: Magnitude, datatype: float64, format: '%.4f'}
+# - {name: Uncertainty, datatype: float64, format: '%.4f'}
+# - {name: Use, datatype: uint8}
+# - {name: Exposure, datatype: float64}
+# - {name: Source, datatype: string}
+# meta: !!omap
+# - {name: GamDra}
+# - {ra: 269.15154}
+# - {dec: 51.4889}
+# - {distance: 4.7304e-05}
+# - {dist_error: 2.2e-07}
+# - {host_ebv: 0.0}
+# - {host_rv: 3.1}
+# - {mw_ebv: 0.0}
+# - {magsystem: ab}
+# - {host_galaxy: MW}
+# - {discovery_date: '0000-00-00T00:00:00.000'}
+# - comments: ['Apparent AB magnitudes of gamma Draconis (HD 164058, K5 III); built by scripts/build_gamdra_photometry.py', 'Below 0.9
+#       micron: HST/STIS spectrum of the star (NGSL v2)', 'Above 0.9 micron: IRTF spectrum of HD 181596 (K5 III), scaled to the STIS spectrum
+#       and to J and K photometry of gamma Draconis', The infrared flux scale is uncertain by about 0.05 mag]
+# schema: astropy-2.0
+MJD Instrument Filter Magnitude Uncertainty Use Exposure Source
+-------------- ACS/WFC F435W 3.68 0.02 1 1.0 SYN
+-------------- ACS/WFC F475W 2.975 0.02 1 1.0 SYN
+-------------- ACS/WFC F502N 2.714 0.02 1 1.0 SYN
+-------------- ACS/WFC F550M 2.083 0.02 1 1.0 SYN
+-------------- ACS/WFC F555W 2.301 0.02 1 1.0 SYN
+-------------- ACS/WFC F606W 1.906 0.02 1 1.0 SYN
+-------------- ACS/WFC F625W 1.672 0.02 1 1.0 SYN
+-------------- ACS/WFC F658N 1.522 0.02 1 1.0 SYN
+-------------- ACS/WFC F660N 1.5 0.02 1 1.0 SYN
+-------------- ACS/WFC F775W 1.152 0.02 1 1.0 SYN
+-------------- ACS/WFC F814W 1.07 0.02 1 1.0 SYN
+-------------- ACS/WFC F850LP 0.872 0.02 1 1.0 SYN
+-------------- ACS/WFC F892N 0.841 0.02 1 1.0 SYN
+-------------- ACS/HRC F344N 6.89 0.02 1 1.0 SYN
+-------------- ACS/HRC F435W 3.68 0.02 1 1.0 SYN
+-------------- ACS/HRC F475W 2.936 0.02 1 1.0 SYN
+-------------- ACS/HRC F502N 2.714 0.02 1 1.0 SYN
+-------------- ACS/HRC F550M 2.085 0.02 1 1.0 SYN
+-------------- ACS/HRC F555W 2.306 0.02 1 1.0 SYN
+-------------- ACS/HRC F606W 1.928 0.02 1 1.0 SYN
+-------------- ACS/HRC F625W 1.681 0.02 1 1.0 SYN
+-------------- ACS/HRC F658N 1.522 0.02 1 1.0 SYN
+-------------- ACS/HRC F660N 1.5 0.02 1 1.0 SYN
+-------------- ACS/HRC F775W 1.16 0.02 1 1.0 SYN
+-------------- ACS/HRC F814W 1.06 0.02 1 1.0 SYN
+-------------- ACS/HRC F850LP 0.853 0.02 1 1.0 SYN
+-------------- ACS/HRC F892N 0.841 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F336W 7.169 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F343N 6.908 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F350LP 2.002 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F373N 6.376 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F390M 5.834 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F390W 4.979 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F395N 5.729 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F410M 4.598 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F438W 3.746 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F467M 2.942 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F469N 2.959 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F475W 2.938 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F475X 2.714 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F487N 2.791 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F502N 2.717 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F547M 2.233 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F555W 2.343 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F600LP 1.254 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F606W 1.928 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F621M 1.727 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F625W 1.707 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F631N 1.731 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F645N 1.575 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F656N 1.576 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F657N 1.524 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F658N 1.513 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F665N 1.489 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F673N 1.474 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F680N 1.414 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F689M 1.431 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F763M 1.143 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F775W 1.164 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F814W 1.075 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F845M 0.982 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F850LP 0.843 0.02 1 1.0 SYN
+-------------- WFC3/UVIS F953N 0.798 0.02 1 1.0 SYN
+-------------- WFC3/UVIS FQ378N 6.161 0.02 1 1.0 SYN
+-------------- WFC3/UVIS FQ387N 6.104 0.02 1 1.0 SYN
+-------------- WFC3/UVIS FQ422M 4.376 0.02 1 1.0 SYN
+-------------- WFC3/UVIS FQ436N 3.665 0.02 1 1.0 SYN
+-------------- WFC3/UVIS FQ437N 3.663 0.02 1 1.0 SYN
+-------------- WFC3/UVIS FQ492N 2.684 0.02 1 1.0 SYN
+-------------- WFC3/UVIS FQ508N 2.672 0.02 1 1.0 SYN
+-------------- WFC3/UVIS FQ575N 1.933 0.02 1 1.0 SYN
+-------------- WFC3/UVIS FQ619N 1.823 0.02 1 1.0 SYN
+-------------- WFC3/UVIS FQ634N 1.682 0.02 1 1.0 SYN
+-------------- WFC3/UVIS FQ672N 1.494 0.02 1 1.0 SYN
+-------------- WFC3/UVIS FQ674N 1.479 0.02 1 1.0 SYN
+-------------- WFC3/UVIS FQ727N 1.287 0.02 1 1.0 SYN
+-------------- WFC3/UVIS FQ750N 1.157 0.02 1 1.0 SYN
+-------------- WFC3/UVIS FQ889N 0.846 0.02 1 1.0 SYN
+-------------- WFC3/UVIS FQ906N 0.818 0.02 1 1.0 SYN
+-------------- WFC3/UVIS FQ924N 0.852 0.02 1 1.0 SYN
+-------------- WFC3/UVIS FQ937N 0.832 0.02 1 1.0 SYN
+-------------- WFC3/IR F098M 0.734 0.02 1 1.0 SYN
+-------------- WFC3/IR F105W 0.676 0.02 1 1.0 SYN
+-------------- WFC3/IR F110W 0.566 0.02 1 1.0 SYN
+-------------- WFC3/IR F125W 0.471 0.02 1 1.0 SYN
+-------------- WFC3/IR F126N 0.451 0.02 1 1.0 SYN
+-------------- WFC3/IR F127M 0.441 0.02 1 1.0 SYN
+-------------- WFC3/IR F128N 0.441 0.02 1 1.0 SYN
+-------------- WFC3/IR F130N 0.413 0.02 1 1.0 SYN
+-------------- WFC3/IR F132N 0.395 0.02 1 1.0 SYN
+-------------- WFC3/IR F139M 0.308 0.02 1 1.0 SYN
+-------------- WFC3/IR F140W 0.346 0.02 1 1.0 SYN
+-------------- WFC3/IR F153M 0.235 0.02 1 1.0 SYN
+-------------- WFC3/IR F160W 0.24 0.02 1 1.0 SYN
+-------------- WFC3/IR F164N 0.149 0.02 1 1.0 SYN
+-------------- WFC3/IR F167N 0.139 0.02 1 1.0 SYN
+-------------- WFPC2 F1042M 0.667 0.02 1 1.0 SYN
+-------------- WFPC2 F343N 6.865 0.02 1 1.0 SYN
+-------------- WFPC2 F375N 6.486 0.02 1 1.0 SYN
+-------------- WFPC2 F380W 4.77 0.02 1 1.0 SYN
+-------------- WFPC2 F390N 5.916 0.02 1 1.0 SYN
+-------------- WFPC2 F410M 4.651 0.02 1 1.0 SYN
+-------------- WFPC2 F437N 3.649 0.02 1 1.0 SYN
+-------------- WFPC2 F439W 3.799 0.02 1 1.0 SYN
+-------------- WFPC2 F450W 3.255 0.02 1 1.0 SYN
+-------------- WFPC2 F467M 2.958 0.02 1 1.0 SYN
+-------------- WFPC2 F469N 2.952 0.02 1 1.0 SYN
+-------------- WFPC2 F487N 2.824 0.02 1 1.0 SYN
+-------------- WFPC2 F502N 2.74 0.02 1 1.0 SYN
+-------------- WFPC2 F547M 2.192 0.02 1 1.0 SYN
+-------------- WFPC2 F555W 2.232 0.02 1 1.0 SYN
+-------------- WFPC2 F569W 2.083 0.02 1 1.0 SYN
+-------------- WFPC2 F588N 1.965 0.02 1 1.0 SYN
+-------------- WFPC2 F606W 1.862 0.02 1 1.0 SYN
+-------------- WFPC2 F622W 1.736 0.02 1 1.0 SYN
+-------------- WFPC2 F631N 1.73 0.02 1 1.0 SYN
+-------------- WFPC2 F656N 1.561 0.02 1 1.0 SYN
+-------------- WFPC2 F658N 1.51 0.02 1 1.0 SYN
+-------------- WFPC2 F673N 1.491 0.02 1 1.0 SYN
+-------------- WFPC2 F675W 1.499 0.02 1 1.0 SYN
+-------------- WFPC2 F702W 1.415 0.02 1 1.0 SYN
+-------------- WFPC2 F785LP 0.932 0.02 1 1.0 SYN
+-------------- WFPC2 F791W 1.104 0.02 1 1.0 SYN
+-------------- WFPC2 F814W 1.083 0.02 1 1.0 SYN
+-------------- WFPC2 F850LP 0.852 0.02 1 1.0 SYN
+-------------- WFPC2 F953N 0.795 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F070W 1.357 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F090W 0.877 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F115W 0.567 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F140M 0.329 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F150W 0.257 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F150W2 0.367 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F162M 0.165 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F164N 0.148 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F182M 0.198 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F187N 0.183 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F200W 0.303 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F210M 0.403 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F212N 0.429 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F250M 0.902 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F277W 0.941 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F300M 1.014 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F322W2 1.122 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F323N 1.142 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F335M 1.195 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F356W 1.287 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F360M 1.323 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F405N 1.562 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F410M 1.565 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F430M 1.675 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F460M 2.105 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F466N 2.116 0.02 1 1.0 SYN
+-------------- JWST/NIRCAM F470N 2.122 0.02 1 1.0 SYN
+-------------- ROMAN/WFI F062 1.707 0.02 1 1.0 SYN
+-------------- ROMAN/WFI F087 0.932 0.02 1 1.0 SYN
+-------------- ROMAN/WFI F106 0.673 0.02 1 1.0 SYN
+-------------- ROMAN/WFI F129 0.433 0.02 1 1.0 SYN
+-------------- ROMAN/WFI F146 0.386 0.02 1 1.0 SYN
+-------------- ROMAN/WFI F158 0.223 0.02 1 1.0 SYN
+-------------- ROMAN/WFI F184 0.201 0.02 1 1.0 SYN
+-------------- ROMAN/WFI F213 0.423 0.02 1 1.0 SYN
+-------------- EUCLID/VIS VIS 1.375 0.02 1 1.0 SYN
+-------------- EUCLID/NISP H 0.197 0.02 1 1.0 SYN
+-------------- EUCLID/NISP J 0.372 0.02 1 1.0 SYN
+-------------- EUCLID/NISP Y 0.647 0.02 1 1.0 SYN
+-------------- DECAM G 2.892 0.02 1 1.0 SYN
+-------------- DECAM I 1.122 0.02 1 1.0 SYN
+-------------- DECAM R 1.627 0.02 1 1.0 SYN
+-------------- DECAM U 6.007 0.02 1 1.0 SYN
+-------------- DECAM Y 0.733 0.02 1 1.0 SYN
+-------------- DECAM Z 0.847 0.02 1 1.0 SYN
+-------------- PS1/GPC1 G 2.837 0.02 1 1.0 SYN
+-------------- PS1/GPC1 I 1.19 0.02 1 1.0 SYN
+-------------- PS1/GPC1 R 1.729 0.02 1 1.0 SYN
+-------------- PS1/GPC1 Y 0.785 0.02 1 1.0 SYN
+-------------- PS1/GPC1 Z 0.929 0.02 1 1.0 SYN
+-------------- SPITZER/IRAC CH1 1.282 0.02 1 1.0 SYN
+-------------- GEMINI/NIRI H 0.18 0.02 1 1.0 SYN
+-------------- GEMINI/NIRI J 0.469 0.02 1 1.0 SYN
+-------------- GEMINI/NIRI KCONT 0.408 0.02 1 1.0 SYN
+-------------- GEMINI/NIRI Y 0.67 0.02 1 1.0 SYN
+-------------- MAYALL/NEWFIRM H 0.187 0.02 1 1.0 SYN
+-------------- MAYALL/NEWFIRM J 0.469 0.02 1 1.0 SYN
+-------------- MAYALL/NEWFIRM KS 0.44 0.02 1 1.0 SYN
+-------------- LCOGT B 3.637 0.02 1 1.0 SYN
+-------------- LCOGT I 0.916 0.02 1 1.0 SYN
+-------------- LCOGT IC 1.089 0.02 1 1.0 SYN
+-------------- LCOGT R 1.623 0.02 1 1.0 SYN
+-------------- LCOGT RC 1.614 0.02 1 1.0 SYN
+-------------- LCOGT U 6.432 0.02 1 1.0 SYN
+-------------- LCOGT V 2.279 0.02 1 1.0 SYN
+-------------- LCOGT Z 0.777 0.02 1 1.0 SYN

@@ -388,7 +388,7 @@ class sed_plot(object):
                 _, dust_comp, dust_width = model.split('_')
                 if len(params)==2:
                     title = 'RSG'
-                    params = [0.01,params[0],params[1],200.]
+                    params = [0.0,params[0],params[1],200.]
                 else:
 
                     if 'sil' in dust_comp:
@@ -399,8 +399,8 @@ class sed_plot(object):
                     dust_temp = int(truncate(params[3],-1))
                     title = f'Reddened RSG +\n {dust_temp} K {comp_str} dust'
 
-                sp = self.fit.create_rsg_new(*params,
-                    dust_model=dust_comp, dust_width=dust_width)
+                # Composition and width come from the options set above
+                sp = self.fit.create_rsg(*params[:4])
 
             if fluxspace: sp = self.convert_to_fluxspace(sp, ext)
 
@@ -462,7 +462,7 @@ class sed_plot(object):
 
             if 'rsg' in model and not kwargs['simple_rsg']:
                 if len(params)==2:
-                    params = [0.01,params[0],params[1],200.]
+                    params = [0.0,params[0],params[1],200.]
                 else:
                     dust_temp = int(truncate(params[3],-2))
 

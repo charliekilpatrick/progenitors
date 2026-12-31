@@ -31,7 +31,10 @@ def main():
         assert files, f"no files in {fit.dirs[name]}"
         print(f"{name}: {len(files)} files")
     for path in (fit.dirs["data"] + "interpolate/rsg.pkl",
-                 fit.dirs["data"] + "templates/phoenix_m00_g45.fits",
+                 *(fit.dirs["data"] + f"templates/phoenix_m00_g{g}.fits"
+                   for g in ("00", "15", "30", "45")),
+                 fit.dirs["data"] + "dust/draine_lee_mrn.dat",
+                 fit.dirs["data"] + "templates/pickles_uvk.fits",
                  os.path.join(io_utils.DATA_DIR, "M-L_STARS.txt")):
         assert os.path.exists(path), f"missing {path}"
 

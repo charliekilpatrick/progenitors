@@ -94,7 +94,7 @@ pytest -m "not slow and not remote"             # from a clone, with [dev] or [t
 
 - **Dust maps:** the SFD maps (130 MB) download the first time the SED fitter needs a Milky Way reddening. To get them in advance: `python -c "from progenitors.sfd_dust import import_dustmap; import_dustmap()"`.
 - **Filter curves:** all are included. `python scripts/build_sed_bandpasses.py` restores missing HST, JWST, Roman and Euclid curves from the SVO Filter Profile Service.
-- **Model grids:** `rsg.pkl` and `pickles.pkl` are included. The larger dusty red supergiant grids are on Google Drive; see [`progenitors/sed/data/interpolate/README`](progenitors/sed/data/interpolate/README).
+- **Model grids:** nothing to download. The Pickles and PHOENIX templates are included, and the dusty red supergiant grids are computed when a fit starts, in seconds. The older grids on Google Drive are no longer read; see [`progenitors/sed/data/interpolate/README`](progenitors/sed/data/interpolate/README).
 - **Metadata cache:** in a clone, set `PROGENITORS_METADATA_DIR` before running the pipeline. `progenitors/metadata` in the repository links to a disk that exists only on the maintainer's machine. An install without a clone uses `~/.local/share/progenitors/metadata` by default.
 
 The pipeline also needs credentials; see the next section.

@@ -207,20 +207,17 @@ def test_log_likelihood_returns_tuple():
 
 
 def test_compute_model_mag_blackbody():
-    """compute_model_mag with blackbody returns (mags, Av, Rv)."""
+    """compute_model_mag adds the distance modulus and returns (mags, Av, Rv)."""
+    from astropy.table import Table
     fit = _get_fitter()
     fit.set_model_type('blackbody')
-    try:
-        fit.load_models(None)
-    except Exception:
-        pytest.skip("load_models failed (missing data)")
+    fit.load_models(Table({'instrument': ['WFC3_UVIS'], 'filter': ['F555W']}))
     inst_filt = ['WFC3_UVIS_F555W']
-    theta = [4.0, 3.7]
-    model_mag, av, rv = fit.compute_model_mag(inst_filt, theta, extinction=(0.0, 3.1))
-    if model_mag is not None:
-        assert len(model_mag) == len(inst_filt)
-    assert av is None or (isinstance(av, (int, float)) and np.isfinite(av))
-    assert rv is None or (isinstance(rv, (int, float)) and np.isfinite(rv))
+    model_mag, av, rv = fit.compute_model_mag(inst_filt, [4.0, 5000.0],
+                                              extinction=(0.0, 3.1))
+    expected = fit.compute_blackbody_mag(inst_filt, 4.0, 5000.0) + fit.dm
+    assert model_mag == pytest.approx(expected, abs=1e-3)
+    assert (av, rv) == (0.0, 3.1)
 
 
 def test_run_dynesty_raises_without_dynesty():
