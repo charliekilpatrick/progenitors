@@ -91,7 +91,8 @@ def fetch_one(row, table, block, path):
     if coord:
         result["hst"] = {"data": util.get_productlist(coord, RADIUS)}
         result["jwst"] = {"data": util.get_productlist(
-            coord, RADIUS, obstype="JWST", insts=["MIRI", "NIRCAM"])}
+            coord, RADIUS, obstype="JWST",
+            insts=["MIRI", "NIRCAM", "NIRISS"])}
         mjd = util._discovery_mjd(row) or 0.0
         if mjd >= ROMAN_START or any(seconds(block, "roman")):
             result["roman"] = util.get_roman_data(row)

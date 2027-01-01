@@ -1231,7 +1231,8 @@ def get_jwst_data(row, table=None):
 
     try:
         productlist = get_productlist(coord, radius, obstype='JWST',
-            insts=['MIRI','MIRI/IMAGE','NIRCAM','NIRCAM/IMAGE'],
+            insts=['MIRI','MIRI/IMAGE','NIRCAM','NIRCAM/IMAGE',
+                   'NIRISS','NIRISS/IMAGE'],
             table=table)
     except MastQueryError as exc:
         logger.warning("mast jwst: query failed for %s (%s)", row["Name"], exc)
@@ -1262,8 +1263,9 @@ _PREEXPLOSION_CUT_MISSIONS = (
 # A Euclid deep field can cover a position with thousands of calibrated frames.
 # The alert lists the earliest exposures and says how many were left out.
 _PREEXPLOSION_EMAIL_LIMIT = 30
-# The archive rejects INTERSECTS(POINT, fov). A 1-arcsec circle is the point
-# of the supernova: neighboring pointings whose footprint only comes close are left out.
+# The archive rejects INTERSECTS(POINT, fov). A 1-arcsec circle finds frames
+# whose indexed footprint comes near the supernova. Coverage itself is the
+# calibrated-frame stc_s polygon, which is the detector area.
 _EUCLID_SEARCH_RADIUS = 1.0 * u.arcsec
 _EUCLID_MAX_ROWS = 10000
 # One survey pass over a field lasts less than a day. A later return is a new visit.
@@ -1273,14 +1275,19 @@ _ROMAN_SEARCH_RADIUS = 0.4 * u.deg
 _ROMAN_SCIENCE_EXPOSURE_TYPES = frozenset({"WFI_IMAGE"})
 
 
-def _euclid_frame_query(table, time_col, exp_col, ra_deg, dec_deg, radius_deg):
+def _euclid_frame_query(ra_deg, dec_deg, radius_deg):
+    """Calibrated VIS and NISP frames near this position.
+
+    ``fov`` is the column the archive can search. ``stc_s`` is the detector
+    footprint, in the same polygon form as a MAST ``s_region``.
+    """
     return (
         "SELECT instrument_name, filter_name, technique, category, "
-        f"{time_col} AS start_time_mjd, {exp_col} AS duration, ra, dec "
-        f"FROM {table} "
+        "start_time_mjd, duration, ra, dec, stc_s "
+        "FROM dr1.calibrated_frame "
         "WHERE technique = 'IMAGE' "
         "AND category = 'SCIENCE' "
-        f"AND {exp_col} > 0 "
+        "AND duration > 0 "
         "AND instrument_name IN ('VIS', 'NISP') "
         f"AND INTERSECTS(CIRCLE({ra_deg:.8f}, {dec_deg:.8f}, {radius_deg:.8f}), fov)=1"
     )
@@ -1322,41 +1329,28 @@ def _euclid_tap(query, ra_deg, dec_deg):
 
 
 def _query_euclid_frames(ra_deg, dec_deg, radius_deg):
-    """Science VIS and NISP imaging whose footprint contains this position.
+    """Calibrated science VIS and NISP frames near this position.
 
-    Deep fields are published as calibrated frames. The wide survey is often
-    present only as raw frames, which is where SN 2024vjm's pre-explosion
-    imaging lives. Grism exposures (``SPECTROIMAGE``) and calibration frames
-    (bias, dark, flat, charge injection) are left out.
+    Raw frames and MER mosaics are not used. Their footprints are the whole
+    instrument or the whole tile, including gaps between detectors, so a
+    match does not mean the supernova was imaged. Observations that DR1 has
+    not published as calibrated frames are left uncounted. Grism exposures
+    (``SPECTROIMAGE``) and calibration frames are left out.
     """
-    calibrated = _euclid_tap(
-        _euclid_frame_query(
-            "dr1.calibrated_frame", "start_time_mjd", "duration",
-            ra_deg, dec_deg, radius_deg,
-        ),
+    frames = _euclid_tap(
+        _euclid_frame_query(ra_deg, dec_deg, radius_deg),
         ra_deg, dec_deg,
     )
-    raw = _euclid_tap(
-        _euclid_frame_query(
-            "dr1.raw_frame", "obs_time_mjd", "exposure_time",
-            ra_deg, dec_deg, radius_deg,
-        ),
-        ra_deg, dec_deg,
-    )
-    pieces = [table for table in (calibrated, raw) if table is not None and len(table)]
-    if not pieces:
-        return calibrated
-    if len(pieces) == 1:
-        result = pieces[0]
-    else:
-        result = vstack(pieces, join_type="exact")
     # The archive closes the connection when every object is queried back to back.
     time.sleep(0.5)
-    return result
+    return frames
 
 
-def _euclid_rows_to_products(frames):
-    """One row per science exposure. Detectors that share a start time collapse."""
+def _euclid_rows_to_products(frames, coord):
+    """One row per science exposure whose detector footprint contains ``coord``.
+
+    Detectors that share a start time collapse.
+    """
     products = Table(
         names=("instrument_name", "ra", "dec", "exptime", "filter", "start_time"),
         dtype=("<U32", float, float, float, "<U32", float),
@@ -1374,6 +1368,8 @@ def _euclid_rows_to_products(frames):
             category = str(frame["category"]).strip().upper()
             if category and category != "SCIENCE":
                 continue
+        if not footprint_contains(frame["stc_s"], coord):
+            continue
         try:
             mjd = float(frame["start_time_mjd"])
             exptime = float(frame["duration"])
@@ -1404,11 +1400,13 @@ def _euclid_filter_name(instrument, filt):
 
 
 def get_euclid_data(row, table=None):
-    """Public Euclid DR1 science imaging whose footprint contains this position.
+    """Public Euclid DR1 science imaging whose detector footprint contains this position.
 
-    NIR is the NISP imager. Calibrated frames are used where DR1 has them, and
-    raw wide-survey frames otherwise. Calibration and grism frames are omitted.
-    A failed query is stored as an error so a later run retries it.
+    NIR is the NISP imager. Only calibrated frames count, and only when
+    ``stc_s`` contains the supernova. Raw frames and mosaics are omitted
+    because their footprints are larger than the area that was imaged.
+    Calibration and grism frames are omitted. A failed query is stored as an
+    error so a later run retries it.
     """
     coord = get_coord(row)
     if not coord:
@@ -1419,7 +1417,7 @@ def get_euclid_data(row, table=None):
     except Exception as exc:
         logger.warning("euclid: query failed for %s (%s)", row["Name"], exc)
         return {"error": "timeout data"}
-    return {"data": _euclid_rows_to_products(frames)}
+    return {"data": _euclid_rows_to_products(frames, coord)}
 
 
 def _query_roman_frames(coord, radius):
@@ -1450,7 +1448,8 @@ def _roman_rows_to_products(frames, coord):
         category = str(frame["dataset_category"]).strip().lower()
         if category and category != "detector":
             continue
-        if not footprint_contains(frame["s_region"], coord):
+        region = frame["s_region"] if "s_region" in frames.colnames else ""
+        if not footprint_contains(region, coord):
             continue
         filt = str(frame["optical_element"]).strip().upper()
         if not filt or filt in {"DARK", "NONE", "--", "NAN"}:
@@ -3158,9 +3157,12 @@ def get_productlist(coord, search_radius, obstype='HST',
         if (table is not None and obstype.lower() in table.meta.keys() and
             table.meta[obstype.lower()] is not None):
             obstype_table = table.meta[obstype.lower()]
-            # key by start time
+            # Same start time is not enough: another object on this sheet can
+            # share it. The filter has to match as well.
             mask = np.array([
-                start == obs['t_min'] and not _is_detection_filter(filt)
+                start == obs['t_min']
+                and str(filt).strip() == str(obs['filters']).strip()
+                and not _is_detection_filter(filt)
                 for start, filt in zip(obstype_table['start_time'],
                                        obstype_table['filter'])
             ], dtype=bool)
