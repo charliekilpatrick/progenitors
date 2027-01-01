@@ -100,6 +100,51 @@ def pivot_wavelength(wave, trans):
                    / np.trapezoid(trans / wave, wave))
 
 
+def band_weights(wave, band_wave, band_trans):
+    """
+    Weights w for which ``w @ flux`` is the band-averaged F_nu of a spectrum.
+
+    Parameters
+    ----------
+    wave : ndarray
+        Wavelengths of the spectrum in Angstrom, increasing.
+    band_wave, band_trans : ndarray
+        Throughput curve of a photon-counting detector; only its shape matters.
+
+    Returns
+    -------
+    ndarray or None
+        For F_lambda in erg/s/cm^2/A, sampled at ``wave`` and linear between
+        samples. None if the wavelengths do not span the bandpass.
+    """
+    good = np.where(band_trans > 0)[0]
+    lo, hi = max(good[0] - 1, 0), min(good[-1] + 2, len(band_wave))
+    band_wave, band_trans = band_wave[lo:hi], band_trans[lo:hi]
+
+    # Throughput outside the spectrum may be ignored only if it is negligible.
+    total = np.trapezoid(band_trans, band_wave)
+    inside = np.clip(band_wave, wave[0], wave[-1])
+    if np.trapezoid(band_trans, inside) < 0.999 * total:
+        return None
+
+    grid = np.union1d(band_wave, wave)
+    grid = grid[(grid >= max(band_wave[0], wave[0]))
+                & (grid <= min(band_wave[-1], wave[-1]))]
+    trans = np.interp(grid, band_wave, band_trans)
+    step = np.zeros(len(grid))          # trapezoid rule
+    step[1:] += 0.5 * np.diff(grid)
+    step[:-1] += 0.5 * np.diff(grid)
+    norm = SPEED_OF_LIGHT * np.sum(step * trans / grid)
+
+    # Share each grid point between the two samples that bracket it
+    left = np.clip(np.searchsorted(wave, grid, side="right") - 1,
+                   0, len(wave) - 2)
+    frac = (grid - wave[left]) / (wave[left + 1] - wave[left])
+    value = step * trans * grid / norm
+    return (np.bincount(left, value * (1 - frac), len(wave))
+            + np.bincount(left + 1, value * frac, len(wave)))
+
+
 def ab_magnitudes(wave, flux, band_wave, band_trans):
     """
     AB magnitude of one or more spectra through a photon-counting bandpass.
@@ -119,24 +164,11 @@ def ab_magnitudes(wave, flux, band_wave, band_trans):
         NaN if the spectra do not span the bandpass.
     """
     flux = np.asarray(flux, dtype=float)
-    spectra = np.atleast_2d(flux)
-    good = np.where(band_trans > 0)[0]
-    lo, hi = max(good[0] - 1, 0), min(good[-1] + 2, len(band_wave))
-    band_wave, band_trans = band_wave[lo:hi], band_trans[lo:hi]
-
-    # Throughput outside the spectrum may be ignored only if it is negligible.
-    total = np.trapezoid(band_trans, band_wave)
-    inside = np.clip(band_wave, wave[0], wave[-1])
-    if np.trapezoid(band_trans, inside) < 0.999 * total:
-        mags = np.full(len(spectra), np.nan)
+    weights = band_weights(np.asarray(wave, dtype=float), band_wave, band_trans)
+    if weights is None:
+        fnu = np.full(flux.shape[:-1], np.nan)
     else:
-        grid = np.union1d(band_wave, wave)
-        grid = grid[(grid >= max(band_wave[0], wave[0]))
-                    & (grid <= min(band_wave[-1], wave[-1]))]
-        trans = np.interp(grid, band_wave, band_trans)
-        norm = SPEED_OF_LIGHT * np.trapezoid(trans / grid, grid)
-        fnu = [np.trapezoid(np.interp(grid, wave, s) * trans * grid, grid)
-               for s in spectra]
-        with np.errstate(divide="ignore"):
-            mags = -2.5 * np.log10(np.array(fnu) / norm) - 48.6
-    return mags if flux.ndim == 2 else float(mags[0])
+        fnu = flux @ weights
+    with np.errstate(divide="ignore"):
+        mags = -2.5 * np.log10(fnu) - 48.6
+    return mags if flux.ndim == 2 else float(mags)

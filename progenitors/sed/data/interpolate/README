@@ -1,2 +1,7 @@
-The interpolation grids can be found via Google Drive under:
+The SED fitter no longer reads the grids in this folder. It computes the red
+supergiant magnitudes when a fit starts, and interpolates the Pickles spectra in
+../templates/pickles_uvk.fits. rsg.pkl is kept for the unit tests; pickles.pkl
+has errors of up to 3 mag and should not be used.
+
+The older interpolation grids can be found via Google Drive under:
 https://drive.google.com/drive/folders/1LPiA1StEUZP9z1MI3Z5igfoiTNYBhDko?usp=drive_link

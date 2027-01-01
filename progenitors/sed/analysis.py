@@ -26,15 +26,7 @@ from astropy.io import ascii, fits
 from astropy.coordinates import SkyCoord
 from astropy.table import vstack, Column, Table
 
-from scipy import integrate, interpolate
-# SciPy >= 1.14 renamed integrate.simps -> integrate.simpson.
-try:
-    _simps = integrate.simps
-except AttributeError:
-    def _simps(y, x=None, dx=1.0, axis=-1):
-        if x is not None:
-            return integrate.simpson(y, x=x, axis=axis)
-        return integrate.simpson(y, dx=dx, axis=axis)
+from scipy import interpolate
 
 import emcee
 try:
@@ -46,6 +38,7 @@ except ImportError:
 import os
 import math
 import glob
+import re
 import astropy
 import progressbar
 import numpy as np
@@ -60,7 +53,6 @@ from . import utilities
 from . import dust
 from . import bandpasses as bandpass_files
 from . import blackbody
-from . import interp
 from .interp import Interp2d
 from progenitors.settings.sed_analysis import MODEL_FIT_PARAMS
 
@@ -71,6 +63,10 @@ import multiprocessing
 
 # Local alias for parameter lists by model type (copy so we can override 'rsg' for notau)
 model_fit_params = dict(MODEL_FIT_PARAMS)
+
+# Raise the version when the magnitudes of a model change, so that saved samples
+# from the old version are not reused
+MODEL_VERSIONS = {'rsg': 2, 'pickles': 2}
 
 class sed_fitter(object):
     def __init__(self, verbose=True, interpolate=True):
@@ -83,17 +79,12 @@ class sed_fitter(object):
         # Handle file and directory structure for interpolated data and model
         # data from pickles, mist (paths relative to this package)
         self.files = {
-                'pickles': {'input': 'pickles.dat',
-                            'interp': 'interpolate/pickles.pkl'},
-                'rsg_sil_2': {'interp': 'interpolate/rsg_sil_s2.pkl'},
-                'rsg_grp_2': {'interp': 'interpolate/rsg_grp_s2.pkl'},
-                'rsg_sil_10': {'interp': 'interpolate/rsg_sil_s10.pkl'},
-                'rsg_grp_10': {'interp': 'interpolate/rsg_grp_s10.pkl'},
+                'pickles': {'input': 'templates/pickles_uvk.fits'},
                 'rsg': {'interp': 'interpolate/rsg.pkl'},
                 'grams': {'interp': 'interpolate/grams.pkl'},
                 'mist': {'suffix': {'cmd': 'M.track.eep.cmd',
                                     'theoretical':'M.track.eep'}},
-                'phoenix': {'input': 'templates/phoenix_m00_g45.fits'},
+                'phoenix': {'input': 'templates/phoenix_m00_g*.fits'},
                 'extinction':{'file':'extinction'}
         }
 
@@ -192,7 +183,7 @@ class sed_fitter(object):
         self.bounds = {
             'luminosity': [-1.0, 7.0],
             'temperature': [300., 100000.],
-            'tau_V': [0.01, 100.0],
+            'tau_V': [0.001, 20.0], # dust.get_dust is wrong above 20
             'dust_temp': [500., 1500.],
             'mass': [0.1, 120.0],
             'age': [1.0e4, 13.0e9],
@@ -282,8 +273,11 @@ class sed_fitter(object):
             'that is consistent with the range of luminosity.')
         parser.add_argument('--metallicity','-z', default=0.0, type=float,
             help='Metallicity for models that depend on a metallicity estimate.')
-        parser.add_argument('--logg', default=-0.5, type=float,
-            help='Surface gravity for models that depend on a surface gravity estimate.')
+        parser.add_argument('--logg', default=None, type=float,
+            help='Surface gravity (log cgs) for the phoenix and pickles models. '+\
+            'PHOENIX covers 0-4.5 and uses 4.5 by default. Pickles uses all '+\
+            'luminosity classes by default, and with this option only I-II '+\
+            '(below 1.25), III (below 3.25) or IV-V.')
         parser.add_argument('--dust-comp', default='sil', type=str,
             help='Composition of the dust to use in the dusty RSG model [grp|sil]')
         parser.add_argument('--dust-width', default=2, type=int,
@@ -329,11 +323,18 @@ class sed_fitter(object):
 
         # Adjust tau value for graphitic dust or dust_width==10
         if 'rsg' in self.model_type and 'grp' in self.model_type:
-            self.bounds['tau_V'] = [0.01, 15.0]
+            self.bounds['tau_V'] = [0.001, 15.0]
 
         if self.model_type=='pickles':
-            self.bounds['luminosity']=[3.0,7.0]
-            self.bounds['temperature']=[2500.35,40000.]
+            self.bounds['luminosity']=[-3.0,7.0]
+            self.bounds['temperature']=[2500.35,39810.]
+            if getattr(self.options, 'logg', None) is not None:
+                with fits.open(self.dirs['data']+
+                    self.files['pickles']['input']) as hdu:
+                    keep = self._select_pickles(hdu['SPECTRA'].data['SPTYPE'])
+                    temp = hdu['TEMPERATURE'].data[keep]
+                self.bounds['temperature']=[float(np.min(temp)),
+                    float(np.max(temp))]
 
         if self.model_type=='phoenix':
             self.bounds['luminosity']=[-3.0,7.0]
@@ -616,242 +617,180 @@ class sed_fitter(object):
         func = self.load_model_functions[self.model_type]
         self.models = func(phottable, **kwargs)
 
-    # Loads a file from the pickles stellar SED atlas (uses synphot_compat).
-    def import_pickles_file(self, filename):
-        if '.fits' in filename: filename=filename.replace('.fits','')
-        root = S.get_spectral_data_root()
-        if not root:
-            return None
-        fullfile = os.path.join(root, 'grid', 'pickles', 'dat_uvk', filename+'.fits')
-        if os.path.exists(fullfile):
-            sp = S.FileSpectrum(fullfile)
-            return(sp)
-        else:
-            return(None)
-
     def load_pickles_data(self):
+        """Table of Pickles spectra for 1 Lsun at 10 pc, sorted by temperature."""
+        with fits.open(self.dirs['data']+self.files['pickles']['input']) as hdu:
+            flux = np.asarray(hdu[0].data, dtype=float)
+            wave = np.asarray(hdu['WAVELENGTH'].data, dtype=float)
+            table = Table({'filename': hdu['SPECTRA'].data['FILENAME'],
+                'sptype': hdu['SPECTRA'].data['SPTYPE'],
+                'temp': np.asarray(hdu['TEMPERATURE'].data, dtype=float)})
+        keep = self._select_pickles(table['sptype'])
+        flux, table = flux[keep], table[keep]
 
-        # Import file with information about Pickles spectra
-        filename = self.dirs['data']+self.files['pickles']['input']
-        pickles_data = None
-        if os.path.exists(filename):
-            pickles_data = ascii.read(filename)
-            for key in pickles_data.keys():
-                pickles_data.rename_column(key, key.lower())
-        if not pickles_data:
-            error = 'ERROR: could not locate input pickles data'
-            print(error)
-            sys.exit()
+        # Object column, or the spectra would be converted to arrays
+        spectra = np.empty(len(table), dtype=object)
+        for i in range(len(table)):
+            spectra[i] = S.ArraySpectrum(wave, flux[i]*constants.SOLAR_FLUX_10PC,
+                fluxunits='flam')
+        table['spectrum'] = spectra
 
-        spectra = []
-        for model in pickles_data:
-            sp0 = self.import_pickles_file(model['filename'])
-            sp0.convert('flam')
+        self.pickles_data = table
 
-            # Normalize the spectrum so it integrates to 1 over range
-            scale = 1./_simps(sp0.flux, sp0.wave)
-            sp0 = sp0 * scale * constants.PICKLES_CONST
-
-            spectra.append(sp0)
-
-        col = Column(spectra, name='spectrum')
-
-        pickles_data.add_column(col)
-        pickles_data.sort('temp')
-
-        self.pickles_data = pickles_data
-
-        return(pickles_data)
+        return(table)
 
     def load_pickles(self, phottable, **kwargs):
+        """
+        Magnitudes of Pickles templates versus temperature.
 
-        pickles_data = self.load_pickles_data()
-
+        Templates with the same temperature (different luminosity classes) are
+        averaged, and magnitudes are linear in log T between temperatures.
+        """
         if not self.interpolate:
-            return(pickles_data)
-        else:
-            # Calculate magnitudes for a range of luminosity values given
-            # pickles spectra
-            Lval = np.linspace(2.0, 7.0, 50)
-            logTval = np.log10(pickles_data['temp'].data)
-            LL, TT = np.meshgrid(Lval, logTval)
-            LL = LL.ravel() ; TT = TT.ravel()
-
-            inst_filt = [self.get_inst_filt(row) for row in phottable]
-
-            pfile = self.dirs['data']+self.files['pickles']['interp']
-            if os.path.exists(pfile):
-                models = interp.load_models(pfile)
-                # Remove inst_filt pairs that we don't need to calculate
-                for key in models.keys():
-                    if key in inst_filt:
-                        if self.verbose:
-                            print(key,'already in model file')
-                        inst_filt.remove(key)
-                # Exit if we have all models
-                if not inst_filt:
-                    return(models)
-            else:
-                models = {}
-
-
-            # Create models for the ones that don't already exist
-            mags = {}
-            for val in inst_filt:
-                mags[val] = np.zeros((len(logTval), len(Lval)))
-
-            bandpasses = self.get_bandpasses(inst_filt)
-
-            bar = progressbar.ProgressBar(max_value=len(Lval)*len(logTval))
-            bar.start()
-            for j,logT in enumerate(logTval):
-                sp = pickles_data[j]['spectrum']
-                for i,L in enumerate(Lval):
-                    scaled_spec = sp * 10**L
-                    mag = self.compute_synphot_mag(scaled_spec, bandpasses)
-                    bar.update(j*len(Lval)+i+1)
-                    for k,val in enumerate(inst_filt):
-                        mags[val][j,i]=mag[k]
-
-            bar.finish()
-
-            for val in inst_filt:
-                models[val] = interpolate.SmoothBivariateSpline(LL,
-                    TT, list(mags[val].ravel()), kx=2,ky=2)
-
-            # Save models back to pickle file
-            interp.save_models(models, pfile)
-
-            return(models)
+            return(self.load_pickles_data())
+        return(self._load_templates('pickles', phottable))
 
     def load_phoenix(self, phottable, **kwargs):
         """
         Magnitudes of PHOENIX templates versus temperature.
 
-        The bundled grid has dwarf gravity (log g = 4.5) and solar metallicity,
-        and each template is normalized by its bolometric flux. Magnitudes are
-        absolute AB for 1 Lsun; luminosity is then a simple offset.
+        The bundled grids have solar metallicity and log g of 0, 1.5, 3 and 4.5.
+        Magnitudes are linear between them in the gravity from --logg. Each
+        template is normalized by its bolometric flux. Magnitudes are absolute
+        AB for 1 Lsun; luminosity is then a simple offset.
         """
-        with fits.open(self.dirs['data']+self.files['phoenix']['input']) as hdu:
+        grids = {}
+        for path in glob.glob(self.dirs['data']+self.files['phoenix']['input']):
+            grids[fits.getheader(path)['LOGG']] = path
+
+        logg = getattr(self.options, 'logg', None)
+        if logg is None: logg = 4.5
+        if not min(grids) <= logg <= max(grids):
+            raise ValueError(f'--logg must be {min(grids)} to {max(grids)} for '+\
+                f'the phoenix model, not {logg}')
+        lo = max(g for g in grids if g <= logg)
+        hi = min(g for g in grids if g >= logg)
+        low = self._load_templates('phoenix', phottable, smooth=True,
+            path=grids[lo])
+        if lo==hi: return(low)
+
+        high = self._load_templates('phoenix', phottable, smooth=True,
+            path=grids[hi])
+        frac = (logg-lo)/(hi-lo)
+        return({'index': low['index'], 'mag': lambda logT:
+            (1-frac)*low['mag'](logT) + frac*high['mag'](logT)})
+
+    def _select_pickles(self, sptype):
+        """Whether each Pickles spectral type suits the gravity from --logg."""
+        # Roman numerals after the spectral type and any range, e.g. K3-4II
+        lum_class = [re.search('[IV]+$', str(val)).group() for val in sptype]
+        logg = getattr(self.options, 'logg', None)
+        if logg is None: return(np.full(len(sptype), True))
+        if logg < 1.25: use = ('I', 'II')
+        elif logg < 3.25: use = ('III',)
+        else: use = ('IV', 'V')
+        return(np.isin(lum_class, use))
+
+    def _load_templates(self, model, phottable, smooth=False, path=None):
+        """
+        Interpolators of the magnitudes of a template grid for 1 Lsun.
+
+        The templates are divided by their bolometric flux. Magnitudes follow a
+        cubic spline in log T if smooth, otherwise straight lines.
+        """
+        path = path or self.dirs['data']+self.files[model]['input']
+        with fits.open(path) as hdu:
             flux = np.asarray(hdu[0].data, dtype=float)
             temp = np.asarray(hdu['TEMPERATURE'].data, dtype=float)
             wave = np.asarray(hdu['WAVELENGTH'].data, dtype=float)
+            if model=='pickles':
+                keep = self._select_pickles(hdu['SPECTRA'].data['SPTYPE'])
+                flux, temp = flux[keep], temp[keep]
 
         # Flux of 1 Lsun at 10 pc in erg/s/cm2
         flux = flux * constants.SOLAR_FLUX_10PC
 
+        temps = np.unique(temp)
+        if len(temps)<len(temp):
+            flux = np.array([np.mean(flux[temp==t], axis=0) for t in temps])
+
         inst_filt = list(np.unique([self.get_inst_filt(r) for r in phottable]))
-        mags = np.zeros((len(temp), len(inst_filt)))
-        for i,val in enumerate(inst_filt):
-            path = bandpass_files.find_bandpass_file(val,
-                bpdir=self.dirs['bandpass'])
-            if path is None:
-                raise Exception(f'ERROR: no filter curve for {val}')
-            mags[:,i] = bandpass_files.ab_magnitudes(wave, flux,
-                *bandpass_files.read_bandpass(path))
+        mags = np.zeros((len(temps), len(inst_filt)))
+        for i,curve in enumerate(self.get_filter_curves(inst_filt)):
+            mags[:,i] = bandpass_files.ab_magnitudes(wave, flux, *curve)
 
         # Filters the templates do not cover stay NaN, which the likelihood skips
         good = np.all(np.isfinite(mags), axis=0)
-        for val in np.array(inst_filt)[~good]:
-            print(f'WARNING: {val} is outside of the PHOENIX wavelength range')
-        spline = interpolate.CubicSpline(np.log10(temp),
-            np.where(good, mags, 0.0))
+        self._warn_not_covered(np.array(inst_filt)[~good])
+        mags = np.where(good, mags, 0.0)
+        if smooth:
+            func = interpolate.CubicSpline(np.log10(temps), mags)
+        else:
+            func = interpolate.make_interp_spline(np.log10(temps), mags, k=1)
         offset = np.where(good, 0.0, np.nan)
 
         return({'index': {val: i for i,val in enumerate(inst_filt)},
-            'mag': lambda logT: spline(logT) + offset})
+            'mag': lambda logT: func(logT) + offset})
+
+    def get_filter_curves(self, inst_filt):
+        """List of (wavelength in Angstrom, throughput) for each filter name."""
+        curves = []
+        for val in inst_filt:
+            path = bandpass_files.find_bandpass_file(val,
+                bpdir=self.dirs['bandpass'])
+            if path:
+                curves.append(bandpass_files.read_bandpass(path))
+            else:
+                curves.append(S.bandpass_curve(self.inst_filt_to_bandpass(val)))
+        return(curves)
+
+    def _warn_not_covered(self, inst_filt):
+        for val in inst_filt:
+            print(f'WARNING: {val} is outside of the wavelength range of the '+\
+                f'{self.model_type} models and is not used')
 
     def compute_template_mag(self, inst_filt, lum, temp, *args):
         mags = self.models['mag'](np.log10(temp)) - 2.5 * lum
         return(mags[[self.models['index'][val] for val in inst_filt]])
 
     def load_rsg(self, phottable, **kwargs):
+        """
+        Magnitudes of dusty RSG models versus tau_V, T_eff and T_dust.
 
-            # Calculate magnitudes for a range of luminosity, tau_V, and dust
-            # temperatures
-            #nLval = 4 ; nTdval = 4 ; ntau_Vval = 4 ; nTval = 4
-            nLval = 26 ; nTdval = 12 ; ntau_Vval = 16 ; nTval = 20
-            Lval = np.linspace(self.bounds['luminosity'][0],
-                self.bounds['luminosity'][1], nLval)
-            Tdval = 10**np.linspace(np.log10(self.bounds['dust_temp'][0]), 
-                np.log10(self.bounds['dust_temp'][1]), nTdval)
-            tau_Vval = 10**np.linspace(np.log10(self.bounds['tau_V'][0]), 
-                np.log10(self.bounds['tau_V'][1]), ntau_Vval)
-            Tval = np.linspace(self.bounds['temperature'][0],
-                self.bounds['temperature'][1], nTval)
-            variance_val = np.linspace(self.bounds['variance'][0],
-                3.0)
+        The grid is computed for the filters in phottable each time, which takes
+        seconds. Magnitudes are absolute AB for 1 Lsun, linear in log(tau_V),
+        T_eff and log(T_dust); luminosity is an exact offset.
+        """
+        inst_filt = [self.get_inst_filt(row) for row in phottable]
+        if self.options.bolometric_correction:
+            inst_filt.append(self.options.bolometric_correction)
+        inst_filt = list(np.unique(inst_filt))
 
-            if self.verbose:
-                print('Bounds:')
-                Lbounds = ['%.4f'%np.min(Lval),'%.4f'%np.max(Lval)]
-                Tbounds = ['%.4f'%np.min(Tval),'%.4f'%np.max(Tval)]
-                dbounds = ['%.4f'%np.min(Tdval),'%.4f'%np.max(Tdval)]
-                tbounds = ['%.4f'%np.min(tau_Vval),'%.4f'%np.max(tau_Vval)]
-                print(f'log_L={Lbounds[0]}->{Lbounds[1]}')
-                print(f'T_eff={Tbounds[0]}->{Tbounds[1]}')
-                print(f'Tdust={dbounds[0]}->{dbounds[1]}')
-                print(f'tau_V={tbounds[0]}->{tbounds[1]}')
+        tau_V = np.geomspace(*self.bounds['tau_V'], 75)
+        dust_temp = np.geomspace(*self.bounds['dust_temp'], 16)
+        lo, hi = self.bounds['temperature']
+        temp = np.linspace(lo, hi, int(round((hi-lo)/50.0))+1)
 
-            inst_filt = [self.get_inst_filt(row) for row in phottable]
-            # Get unique inst_filt values
-            inst_filt = list(np.unique(inst_filt))
-            if self.options.bolometric_correction:
-                if self.options.bolometric_correction not in inst_filt:
-                    inst_filt.append(self.options.bolometric_correction)
-            remove_keys = []
-            models = None
+        # Even tau_V = 0.01 of silicate dust adds 0.3 mag beyond 10 micron, so
+        # models without dust need tau_V = 0. Dust temperature has no effect.
+        if self.options.notau:
+            tau_V, dust_temp = np.array([0.0]), dust_temp[:1]
 
-            # Handle specific models
-            pfile = os.path.join(self.dirs['data'], self.files[self.model_type]['interp'])
-            models = {}
-            if os.path.exists(pfile):
-                models = interp.load_models(pfile)
-                # Remove inst_filt pairs that we don't need to calculate
-                for key in models.keys():
-                    if key in inst_filt:
-                        inst_filt.remove(key)
-                # Exit if we have all models
-                if not inst_filt:
-                    return(models)
+        mags = dust.rsg_magnitudes(tau_V, temp, dust_temp,
+            self.get_filter_curves(inst_filt),
+            dust_model=self._rsg_dust_model())
 
-            inst_filt_str = ' '.join(inst_filt)
-            print(f'Need to generate models for {inst_filt_str}')
+        good = np.all(np.isfinite(mags), axis=(0,1,2))
+        self._warn_not_covered(np.array(inst_filt)[~good])
 
-            # Create models for the ones that don't already exist
-            mags = {}
-            for val in inst_filt:
-                mags[val] = np.zeros((len(tau_Vval), len(Lval),
-                    len(Tval), len(Tdval)))
-
-            bandpasses = self.get_bandpasses(inst_filt)
-
-            bar = progressbar.ProgressBar(max_value=len(Lval)*len(Tval)*\
-                len(Tdval)*len(tau_Vval))
-            bar.start()
-            Nsteps=0
-            for j, Teff in enumerate(Tval):
-                for i,L in enumerate(Lval):
-                    for k,Td in enumerate(Tdval):
-                        for l,tau_V in enumerate(tau_Vval):
-                            Nsteps=Nsteps+1
-                            mag = self.compute_rsg_mag(inst_filt, tau_V, L,
-                                Teff, Td)
-                            bar.update(Nsteps)
-                            for n,val in enumerate(inst_filt):
-                                mags[val][l,i,j,k]=mag[n]
-
-            bar.finish()
-
-            params = (tau_Vval, 10**Lval, Tval, Tdval)
-            for val in inst_filt:
-                models[val] = interpolate.RegularGridInterpolator(params,
-                    mags[val], method='linear', bounds_error=True)
-
-            # Save models back to pickle file
-            interp.save_models(models, pfile)
-
-            return(models)
+        index = {val: i for i,val in enumerate(inst_filt)}
+        if self.options.notau:
+            return({'index': index, 'mag': interpolate.make_interp_spline(temp,
+                mags[0,:,0], k=1)})
+        return({'index': index,
+            'mag': interpolate.RegularGridInterpolator(
+                (np.log10(tau_V), temp, np.log10(dust_temp)), mags,
+                bounds_error=False, fill_value=None)})
 
     def load_grams(self, phottable, **kwargs):
         pass
@@ -1006,35 +945,19 @@ class sed_fitter(object):
         return(np.array(mags))
 
     def get_interpolated_mag(self, inst_filt, *args):
-        if self.model_type=='blackbody':
-            mags = self.compute_template_mag(inst_filt, *args)
-        elif self.model_type=='pickles':
-            if self.options.use_variance:
-                lum, temp, _ = args
-            else:
-                lum, temp = args
-            mags = np.array([
-                self.models[i](lum, np.log10(temp)).item()
-                for i in inst_filt])
+        if self.model_type in ('blackbody', 'pickles'):
+            return(self.compute_template_mag(inst_filt, *args))
         elif 'rsg' in self.model_type:
-            if self.options.use_variance:
-                if self.options.notau:
-                    L, Teff, _ = args
-                    tau_V = 0.01
-                    Td = 200.
-                else:
-                    tau_V, L, Teff, Td, _ = args
+            if self.options.notau:
+                lum, temp = args[:2]
+                mags = self.models['mag'](temp) - 2.5 * lum
             else:
-                if self.options.notau:
-                    L, Teff = args
-                    tau_V = 0.01
-                    Td = 200.
-                else:
-                    tau_V, L, Teff, Td = args
-            scaled_L = 10**L
-            mags = np.array([self.models[i]((tau_V, scaled_L,
-                Teff, Td)).item() for i in inst_filt])
-        return(mags)
+                tau_V, lum, temp, dust_temp = args[:4]
+                mags = self.models['mag']((np.log10(tau_V), temp,
+                    np.log10(dust_temp))).ravel() - 2.5 * lum
+            return(mags[[self.models['index'][val] for val in inst_filt]])
+        else:
+            raise NotImplementedError(f'no grid for {self.model_type}')
 
     def create_pickles(self, lum, temp):
         if not self.pickles_data: self.pickles_data = self.load_pickles_data()
@@ -1318,6 +1241,8 @@ class sed_fitter(object):
         # Get feh key
         pattern = self.dirs['bpass']+feh_str+'/sneplot-*'
         model_files = glob.glob(pattern)
+        if not model_files:
+            raise FileNotFoundError(f'no BPASS models found at {pattern}')
 
         bar = progressbar.ProgressBar(max_value=len(model_files))
         bar.start()
@@ -1464,6 +1389,28 @@ class sed_fitter(object):
 
         return(guess)
 
+    def scan_temperature(self, inst_filt, mag, magerr):
+        """
+        Most likely [luminosity, temperature(, variance)] on a temperature grid.
+
+        A starting point for the Pickles models, whose likelihood has separate
+        peaks where walkers can get stuck. None if there are no detections.
+        """
+        best = (-np.inf, None)
+        for temp in np.geomspace(*self.bounds['temperature'], 200):
+            extra = [0.0] if self.options.use_variance else []
+            model = self.compute_model_mag(inst_filt, [0.0, temp]+extra,
+                extinction=self.host_ext)[0]
+            if model is None: continue
+            resid = (model - mag)[np.isfinite(model) & (magerr > 0.0)]
+            if len(resid)==0: continue
+            theta = [0.4*np.median(resid), temp]
+            if extra: theta.append(max(np.std(resid), 0.01))
+            prob = self.log_likelihood(theta, inst_filt, mag, magerr)[0]
+            if prob > best[0]: best = (prob, np.array(theta))
+
+        return(best[1])
+
     def get_init_pos(self, guess, ndim, nwalkers, sigma=1, method='random',
         rng=None):
 
@@ -1472,8 +1419,8 @@ class sed_fitter(object):
         def draw(n):
             # Log luminosity can be zero or negative, so for these models it is
             # scattered additively and the other parameters by a factor
-            if self.model_type in ('phoenix', 'blackbody'):
-                width = 0.1 if self.model_type=='phoenix' else 0.5
+            if self.model_type in ('phoenix', 'blackbody', 'pickles'):
+                width = 0.5 if self.model_type=='blackbody' else 0.1
                 pos = guess * rng.lognormal(0.0, width*sigma, (n, ndim))
                 lidx = self.model_fit_params.index('luminosity')
                 pos[:,lidx] = guess[lidx] + rng.normal(0.0, 0.5*sigma, n)
@@ -1511,6 +1458,13 @@ class sed_fitter(object):
             name += i+'='+str('%7.4f'%m)+'+/-'+str('%7.4f'%e)
             # Remove spaces
             name = name.replace(' ','')
+
+        # Do not continue samples from a different version of the models
+        for key in MODEL_VERSIONS:
+            if key in self.model_type: name += '_v'+str(MODEL_VERSIONS[key])
+        if (self.model_type in ('phoenix', 'pickles') and
+            getattr(self.options, 'logg', None) is not None):
+            name += '_logg%.2f'%self.options.logg
 
         # I realized backend truncates names at 24 chars, so we need to generate
         # a (relatively) unique name limited to 24 chars.  I'm doing this by
@@ -1786,6 +1740,9 @@ class sed_fitter(object):
                     backend.iteration)
             init_pos = backend.get_last_sample()
         else:
+            if self.model_type=='pickles':
+                scan = self.scan_temperature(inst_filt, mag, magerr)
+                if scan is not None: guess = scan
             init_pos = self.get_init_pos(guess, ndim, nwalkers, sigma=sigma,
                 rng=rng)
 
@@ -1806,7 +1763,8 @@ class sed_fitter(object):
             sys.exit(1)
 
         # Read current model probabilities, samples, and blobs from backend
-        reader = self.load_backend(self.model_type, self.phottable)
+        reader = self.load_backend(self.model_type, self.phottable,
+            notau=notau)
         sample = np.array(reader.get_chain(flat=True))
         prob = np.array(reader.get_log_prob(flat=True))
         blob = np.array(reader.get_blobs(flat=True))

@@ -795,19 +795,23 @@ def test_euclid_products_collapse_duplicate_frames(monkeypatch):
 
     from progenitors.util import get_euclid_data
 
+    covers = "Polygon J2000 267.7 65.52 267.9 65.52 267.9 65.54 267.7 65.54"
+    misses = "Polygon J2000 267.4 65.52 267.6 65.52 267.6 65.54 267.4 65.54"
     frames = Table(
         rows=[
-            ("VIS", "VIS", "IMAGE", "SCIENCE", 60545.666, 560.52, 10.0, 20.0),
-            ("VIS", "VIS", "IMAGE", "SCIENCE", 60545.666, 560.52, 10.0, 20.0),
-            ("VIS", "", "IMAGE", "SCIENCE", 60219.56, 560.5, 10.0, 20.0),
-            ("NISP", "Y", "IMAGE", "SCIENCE", 60219.57, 87.2, 10.0, 20.0),
-            ("NISP", "NIR_Y", "SPECTROSCOPY", "SCIENCE", 60545.80, 90.0, 10.0, 20.0),
-            ("VIS", "", "IMAGE", "CALIB", 60219.65, 2.0, 10.0, 20.0),
-            ("VIS", "", "IMAGE", "CALIB", 60219.66, 0.0, 10.0, 20.0),
+            ("VIS", "VIS", "IMAGE", "SCIENCE", 60545.666, 560.52, 10.0, 20.0, covers),
+            ("VIS", "VIS", "IMAGE", "SCIENCE", 60545.666, 560.52, 10.0, 20.0, covers),
+            ("VIS", "", "IMAGE", "SCIENCE", 60219.56, 560.5, 10.0, 20.0, covers),
+            ("NISP", "Y", "IMAGE", "SCIENCE", 60219.57, 87.2, 10.0, 20.0, covers),
+            # A neighboring calibrated frame whose footprint misses the supernova.
+            ("NISP", "H", "IMAGE", "SCIENCE", 60219.58, 87.2, 10.0, 20.0, misses),
+            ("NISP", "NIR_Y", "SPECTROSCOPY", "SCIENCE", 60545.80, 90.0, 10.0, 20.0, covers),
+            ("VIS", "", "IMAGE", "CALIB", 60219.65, 2.0, 10.0, 20.0, covers),
+            ("VIS", "", "IMAGE", "CALIB", 60219.66, 0.0, 10.0, 20.0, covers),
         ],
         names=(
             "instrument_name", "filter_name", "technique", "category",
-            "start_time_mjd", "duration", "ra", "dec",
+            "start_time_mjd", "duration", "ra", "dec", "stc_s",
         ),
     )
     monkeypatch.setattr("progenitors.util._query_euclid_frames", lambda *args: frames)
@@ -820,6 +824,30 @@ def test_euclid_products_collapse_duplicate_frames(monkeypatch):
     data = out["data"]
     assert len(data) == 3
     assert list(data["filter"]) == ["VIS", "VIS", "NIR_Y"]
+
+
+def test_euclid_missing_detector_footprint_is_not_coverage(monkeypatch):
+    from astropy.table import Table
+
+    from progenitors.util import get_euclid_data
+
+    frames = Table(
+        rows=[
+            ("VIS", "VIS", "IMAGE", "SCIENCE", 60545.666, 560.52, 10.0, 20.0, ""),
+            ("NISP", "Y", "IMAGE", "SCIENCE", 60219.57, 87.2, 10.0, 20.0, "N/A"),
+        ],
+        names=(
+            "instrument_name", "filter_name", "technique", "category",
+            "start_time_mjd", "duration", "ra", "dec", "stc_s",
+        ),
+    )
+    monkeypatch.setattr("progenitors.util._query_euclid_frames", lambda *args: frames)
+    row = {
+        "Name": "SN2026a",
+        "RA": "17:51:07.2",
+        "Dec": "+65:31:50.8",
+    }
+    assert len(get_euclid_data(row)["data"]) == 0
 
 
 def test_roman_products_keep_science_and_collapse_detectors(monkeypatch):
@@ -859,14 +887,43 @@ def test_roman_products_keep_science_and_collapse_detectors(monkeypatch):
     assert list(data["instrument_name"]) == ["WFI", "WFI"]
 
 
+def test_roman_missing_footprint_is_not_coverage(monkeypatch):
+    from astropy.table import Table
+
+    from progenitors.util import get_roman_data
+
+    frames = Table(
+        rows=[
+            ("WFI_IMAGE", "detector", "F158", 41.1, 10.0, 20.0, "2026-01-01T00:00:00"),
+            ("WFI_IMAGE", "detector", "F062", 50.0, 10.0, 20.0, "2026-01-01T01:00:00"),
+        ],
+        names=(
+            "exposure_type", "dataset_category", "optical_element",
+            "exposure_time", "ra", "dec", "exposure_start_time",
+        ),
+    )
+    monkeypatch.setattr("progenitors.util._query_roman_frames", lambda *args: frames)
+    row = {
+        "Name": "SN2026a",
+        "RA": "10:00:00",
+        "Dec": "+02:00:00",
+    }
+    assert len(get_roman_data(row)["data"]) == 0
+
+    frames["s_region"] = ["", "POLYGON ICRS 149.9 1.9 150.1 1.9 150.1 2.1 149.9 2.1"]
+    data = get_roman_data(row)["data"]
+    assert list(data["filter"]) == ["F062"]
+
+
 def test_euclid_query_keeps_science_frames_on_the_supernova():
     from progenitors.util import _euclid_frame_query
 
-    query = _euclid_frame_query(
-        "dr1.raw_frame", "obs_time_mjd", "exposure_time", 8.53708333, -30.76793889, 1.0 / 3600.0
-    )
+    query = _euclid_frame_query(8.53708333, -30.76793889, 1.0 / 3600.0)
+    assert "dr1.calibrated_frame" in query
+    assert "dr1.raw_frame" not in query
+    assert "stc_s" in query
     assert "category = 'SCIENCE'" in query
-    assert "exposure_time > 0" in query
+    assert "duration > 0" in query
     assert "CIRCLE(8.53708333, -30.76793889, 0.00027778)" in query
 
 
@@ -964,6 +1021,9 @@ def test_get_productlist_ignores_detection_products(monkeypatch):
     # Any detector chip is enough.
     ("POLYGON 193.7 -12.6 193.8 -12.6 193.8 -12.5 193.7 -12.5 "
      "POLYGON J2000 193.6 -12.6 193.7 -12.6 193.7 -12.5 193.6 -12.5", True),
+    # The gap between two chips is outside both polygons.
+    ("POLYGON 193.60 -12.60 193.64 -12.60 193.64 -12.50 193.60 -12.50 "
+     "POLYGON 193.66 -12.60 193.70 -12.60 193.70 -12.50 193.66 -12.50", False),
     ("CIRCLE ICRS 193.65 -12.55 0.01", True),
     ("CIRCLE 193.75 -12.55 0.01", False),
     ("N/A", False),
@@ -995,6 +1055,17 @@ def test_footprint_contains_across_zero_hours():
     assert footprint_contains(region, SkyCoord(359.95, 0.0, unit="deg"))
     assert footprint_contains(region, SkyCoord(0.05, 0.0, unit="deg"))
     assert not footprint_contains(region, SkyCoord(0.2, 0.0, unit="deg"))
+
+
+def test_euclid_stc_s_uses_the_same_footprint_test():
+    from astropy.coordinates import SkyCoord
+
+    from progenitors.util import footprint_contains
+
+    # Euclid writes Polygon rather than POLYGON.
+    region = "Polygon J2000 358.9 -60.8 359.1 -60.8 359.1 -60.6 358.9 -60.6"
+    assert footprint_contains(region, SkyCoord(359.025125, -60.671778, unit="deg"))
+    assert not footprint_contains(region, SkyCoord(358.7, -60.671778, unit="deg"))
 
 
 def test_get_productlist_requires_coverage_and_science_intent(monkeypatch):
@@ -1038,6 +1109,90 @@ def test_get_productlist_requires_coverage_and_science_intent(monkeypatch):
     monkeypatch.setattr(util, "Observations", FakeObservations)
     out = util.get_productlist(SkyCoord(47.2, -2.9, unit="deg"), 2 * u.arcmin)
     assert [str(f) for f in out["filter"]] == ["F110W"]
+
+
+def test_jwst_productlist_requires_coverage_and_science_intent(monkeypatch):
+    from astropy.coordinates import SkyCoord
+    from astropy.table import Table
+    import astropy.units as u
+
+    from progenitors import util
+
+    covers = "POLYGON 47.1 -3.0 47.3 -3.0 47.3 -2.8 47.1 -2.8"
+    misses = "POLYGON 47.21 -3.0 47.3 -3.0 47.3 -2.8 47.21 -2.8"
+    obs = Table({
+        "obs_id": ["nircam", "niriss", "near", "flat"],
+        "obsid": ["1", "2", "3", "4"],
+        "obs_collection": ["JWST"] * 4,
+        "dataproduct_type": ["image"] * 4,
+        "instrument_name": ["NIRCAM/IMAGE", "NIRISS/IMAGE", "MIRI/IMAGE", "NIRCAM/IMAGE"],
+        "filters": ["F200W", "F356W", "F770W", "F444W"],
+        "t_exptime": [359.0, 280.0, 200.0, 180.0],
+        "t_min": [60201.21, 60202.10, 60203.00, 60204.00],
+        "s_ra": [47.2] * 4,
+        "s_dec": [-2.9] * 4,
+        "intentType": ["science", "science", "science", "calibration"],
+        "s_region": [covers, covers, misses, covers],
+    })
+    names = {
+        "1": "jw_nircam_i2d.fits",
+        "2": "jw_niriss_i2d.fits",
+        "3": "jw_miri_i2d.fits",
+        "4": "jw_flat_i2d.fits",
+    }
+
+    class FakeObservations:
+        @staticmethod
+        def query_region(coord, radius=None):
+            return obs.copy()
+
+        @staticmethod
+        def get_product_list(observations):
+            return Table({
+                "obsID": [str(row["obsid"]) for row in observations],
+                "parent_obsid": [str(row["obsid"]) for row in observations],
+                "type": ["D"] * len(observations),
+                "productType": ["SCIENCE"] * len(observations),
+                "calib_level": [3] * len(observations),
+                "productFilename": [names[str(row["obsid"])] for row in observations],
+            })
+
+    monkeypatch.setattr(util, "Observations", FakeObservations)
+    out = util.get_productlist(
+        SkyCoord(47.2, -2.9, unit="deg"), 2 * u.arcmin,
+        obstype="JWST",
+        insts=["MIRI", "MIRI/IMAGE", "NIRCAM", "NIRCAM/IMAGE",
+               "NIRISS", "NIRISS/IMAGE"],
+    )
+    assert sorted(str(f) for f in out["filter"]) == ["F200W", "F356W"]
+
+
+def test_jwst_imaging_query_includes_niriss(monkeypatch):
+    from astropy.table import Table
+    import astropy.units as u
+
+    from progenitors import util
+
+    seen = {}
+    empty = Table(
+        names=("instrument_name", "ra", "dec", "exptime", "filter", "start_time"),
+        dtype=("<U32", float, float, float, "<U32", float),
+    )
+
+    def fake_productlist(coord, radius, obstype="HST", insts=None, table=None):
+        seen["obstype"] = obstype
+        seen["insts"] = list(insts)
+        seen["radius"] = radius
+        return empty
+
+    monkeypatch.setattr(util, "get_productlist", fake_productlist)
+    row = {"Name": "SN2026a", "RA": "10:00:00", "Dec": "+02:00:00"}
+    assert "data" in util.get_jwst_data(row)
+    assert seen["obstype"] == "JWST"
+    assert seen["radius"] == 2.0 * u.arcmin
+    assert any("NIRISS" in inst for inst in seen["insts"])
+    assert any("NIRCAM" in inst for inst in seen["insts"])
+    assert any("MIRI" in inst for inst in seen["insts"])
 
 
 def test_mast_failure_is_retried_not_cached_as_no_imaging(monkeypatch):
